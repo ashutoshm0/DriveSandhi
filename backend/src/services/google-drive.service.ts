@@ -181,6 +181,9 @@ export async function getValidAccessToken(account: ConnectedAccount): Promise<st
         syncError: null,
       },
     });
+    // Callers reuse this object across many requests; without this each one would refresh again
+    account.accessTokenEncrypted = encryptSecret(credentials.access_token);
+    account.tokenExpiresAt = expiresAt;
 
     return credentials.access_token;
   } catch (err) {

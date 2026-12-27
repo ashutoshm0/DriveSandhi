@@ -15,11 +15,13 @@ const API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.repl
 export class ApiError extends Error {
   status: number;
   code: string;
+  retryAfterSec: number;
 
-  constructor(status: number, message: string, code = 'API_ERROR') {
+  constructor(status: number, message: string, code = 'API_ERROR', retryAfterSec = 0) {
     super(message);
     this.status = status;
     this.code = code;
+    this.retryAfterSec = retryAfterSec;
   }
 }
 
@@ -80,7 +82,7 @@ export async function apiRequest<T>(
     } catch {
       // Non-JSON error body
     }
-    throw new ApiError(response.status, message, code);
+    throw new ApiError(response.status, message, code, Number(response.headers.get('Retry-After')) || 0);
   }
 
   if (response.status === 204) {
@@ -125,11 +127,23 @@ export const api = {
       }),
     disconnectAccount: (id: string) =>
       apiRequest<{ ok: boolean }>(`/api/storage/accounts/${id}`, { method: 'DELETE' }),
-    sync: (accountId?: string) =>
-      apiRequest<{ sync: SyncSummary; summary: StorageSummary }>('/api/storage/sync', {
+    // Sync runs in the background on the server; wait here until it is done
+    sync: async (accountId?: string): Promise<{ sync: SyncSummary; summary: StorageSummary }> => {
+      await apiRequest('/api/storage/sync', {
         method: 'POST',
         body: JSON.stringify(accountId ? { accountId } : {}),
-      }),
+      });
+      for (;;) {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        const job = await apiRequest<{
+          running: boolean;
+          sync: SyncSummary | null;
+          summary?: StorageSummary;
+        }>('/api/storage/sync');
+        if (job.sync && job.summary) return { sync: job.sync, summary: job.summary };
+        if (!job.running) throw new ApiError(500, 'Sync was interrupted. Please try again.');
+      }
+    },
   },
   folders: {
     list: () => apiRequest<{ folders: FolderItem[] }>('/api/folders'),

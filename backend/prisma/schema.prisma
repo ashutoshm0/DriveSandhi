@@ -126,6 +126,7 @@ model ConnectedAccount {
   user           User            @relation(fields: [userId], references: [id], onDelete: Cascade)
   files          FileItem[]
   uploadSessions UploadSession[]
+  folderLinks    DriveFolderLink[]
 
   @@unique([userId, googleSub])
   @@index([userId])
@@ -145,9 +146,24 @@ model Folder {
   children       Folder[]        @relation("FolderHierarchy")
   files          FileItem[]
   uploadSessions UploadSession[]
+  driveLinks     DriveFolderLink[]
 
   @@index([userId, parentId])
   @@map("folders")
+}
+
+// Remembers which virtual folder a Drive folder syncs into, so app-side renames, moves and deletes survive Sync.
+// A null folderId means the top level.
+model DriveFolderLink {
+  connectedAccountId String  @map("connected_account_id")
+  driveFolderId      String  @map("drive_folder_id") @db.VarChar(128)
+  folderId           String? @map("folder_id")
+
+  connectedAccount ConnectedAccount @relation(fields: [connectedAccountId], references: [id], onDelete: Cascade)
+  folder           Folder?          @relation(fields: [folderId], references: [id], onDelete: SetNull)
+
+  @@id([connectedAccountId, driveFolderId])
+  @@map("drive_folder_links")
 }
 
 model FileItem {

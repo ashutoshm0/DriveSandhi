@@ -108,7 +108,7 @@ export function UploadPanel() {
                             {task.speedBps > 0 ? ` — ${formatBytes(task.speedBps)}/s` : ''}
                           </>
                         )}
-                        {task.status === 'queued' && 'Choosing best Drive...'}
+                        {task.status === 'queued' && 'Waiting to upload...'}
                         {task.status === 'finalizing' && 'Saving to dashboard...'}
                         {task.status === 'completed' &&
                           (task.accountEmail ? `Saved in ${task.accountEmail}` : 'Saved to Drive')}

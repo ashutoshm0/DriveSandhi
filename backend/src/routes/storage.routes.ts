@@ -5,7 +5,7 @@ import { AppError } from '../lib/errors.js';
 import { requireAuth } from '../middleware/auth.js';
 import { fetchDriveQuota } from '../services/google-drive.service.js';
 import { getStorageSummary, serializeAccount } from '../services/quota.service.js';
-import { syncUserAccounts } from '../services/sync.service.js';
+import { getSyncJob, startUserSync } from '../services/sync.service.js';
 
 export const storageRouter = Router();
 storageRouter.use(requireAuth);
@@ -63,7 +63,11 @@ storageRouter.post('/sync', async (req, res) => {
     }
   }
 
-  const sync = await syncUserAccounts(req.user!.id, parsed.accountId);
-  const summary = await getStorageSummary(req.user!.id);
-  res.json({ sync, summary });
+  startUserSync(req.user!.id, parsed.accountId);
+  res.status(202).json({ running: true });
+});
+
+storageRouter.get('/sync', async (req, res) => {
+  const job = getSyncJob(req.user!.id);
+  res.json(job.sync ? { ...job, summary: await getStorageSummary(req.user!.id) } : job);
 });

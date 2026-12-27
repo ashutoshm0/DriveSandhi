@@ -176,6 +176,10 @@ folderRouter.delete('/:id', async (req, res) => {
       where: { userId, parentId: existing.id },
       data: { parentId: existing.parentId },
     }),
+    prisma.driveFolderLink.updateMany({
+      where: { folderId: existing.id },
+      data: { folderId: existing.parentId },
+    }),
     prisma.folder.delete({
       where: { id: existing.id },
     }),

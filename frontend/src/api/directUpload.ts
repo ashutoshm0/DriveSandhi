@@ -3,6 +3,8 @@ export interface DirectUploadOptions {
   sessionUri: string;
   chunkSize: number;
   signal: AbortSignal;
+  /** Continue a session that already received some bytes */
+  resume?: boolean;
   onProgress: (loadedBytes: number, totalBytes: number) => void;
 }
 
@@ -11,14 +13,31 @@ interface GoogleDriveUploadResult {
   name?: string;
 }
 
+/** Google refused the session itself, so it cannot be resumed */
+export class UploadRejectedError extends Error {}
+
+const RETRY_DELAYS_MS = [1000, 2000, 4000, 8000, 16000];
+
+export function delay(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException('Upload canceled', 'AbortError'));
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 function sendChunk(params: {
   sessionUri: string;
-  chunk: Blob;
+  chunk: Blob | null;
   contentType: string;
-  start: number;
-  end: number;
-  total: number;
-  useContentRange: boolean;
+  contentRange: string | null;
   signal: AbortSignal;
   onChunkProgress: (chunkLoaded: number) => void;
 }): Promise<{ status: number; responseText: string; rangeHeader: string | null }> {
@@ -26,8 +45,8 @@ function sendChunk(params: {
     const xhr = new XMLHttpRequest();
     xhr.open('PUT', params.sessionUri, true);
     xhr.setRequestHeader('Content-Type', params.contentType);
-    if (params.useContentRange) {
-      xhr.setRequestHeader('Content-Range', `bytes ${params.start}-${params.end}/${params.total}`);
+    if (params.contentRange) {
+      xhr.setRequestHeader('Content-Range', params.contentRange);
     }
 
     const handleAbort = () => {
@@ -75,74 +94,70 @@ export async function uploadFileDirectToGoogleDrive(
   const total = opts.file.size;
   const contentType = opts.file.type || 'application/octet-stream';
 
-  // Empty or small files upload in a single PUT without Content-Range complexity
-  if (total === 0 || total <= opts.chunkSize) {
-    const res = await sendChunk({
-      sessionUri: opts.sessionUri,
-      chunk: opts.file,
-      contentType,
-      start: 0,
-      end: Math.max(total - 1, 0),
-      total,
-      useContentRange: false,
-      signal: opts.signal,
-      onChunkProgress: (loaded) => opts.onProgress(loaded, total),
-    });
+  let offset = 0;
+  let failures = 0;
+  // After any interruption, ask Google how much it has before sending more
+  let checkStatus = opts.resume ?? false;
 
-    if (res.status >= 200 && res.status < 300) {
+  for (;;) {
+    if (opts.signal.aborted) {
+      throw new DOMException('Upload canceled', 'AbortError');
+    }
+
+    const start = offset;
+    const end = Math.min(start + opts.chunkSize, total) - 1;
+    const wholeFile = start === 0 && end === total - 1;
+
+    let res: Awaited<ReturnType<typeof sendChunk>> | null = null;
+    let failure = new Error('Google Drive is not responding. Press Retry to continue this upload.');
+    try {
+      res = await sendChunk({
+        sessionUri: opts.sessionUri,
+        chunk: checkStatus ? null : opts.file.slice(start, end + 1),
+        contentType,
+        contentRange: checkStatus
+          ? `bytes */${total}`
+          : wholeFile
+            ? null
+            : `bytes ${start}-${end}/${total}`,
+        signal: opts.signal,
+        onChunkProgress: (loaded) => {
+          if (!checkStatus) opts.onProgress(start + loaded, total);
+        },
+      });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') throw err;
+      if (err instanceof Error) failure = err;
+    }
+
+    if (res && res.status >= 200 && res.status < 300) {
       opts.onProgress(total, total);
       const parsed = JSON.parse(res.responseText) as GoogleDriveUploadResult;
       if (!parsed.id) throw new Error('Google Drive did not return a file ID.');
       return parsed;
     }
 
-    throw new Error(`Google Drive upload failed (HTTP ${res.status}).`);
-  }
-
-  // Chunked resumable upload (5 MB chunks, multiple of 256 KB)
-  let offset = 0;
-  while (offset < total) {
-    if (opts.signal.aborted) {
-      throw new DOMException('Upload canceled', 'AbortError');
-    }
-
-    const end = Math.min(offset + opts.chunkSize, total) - 1;
-    const chunk = opts.file.slice(offset, end + 1);
-    const currentOffset = offset;
-
-    const res = await sendChunk({
-      sessionUri: opts.sessionUri,
-      chunk,
-      contentType,
-      start: offset,
-      end,
-      total,
-      useContentRange: true,
-      signal: opts.signal,
-      onChunkProgress: (chunkLoaded) => opts.onProgress(currentOffset + chunkLoaded, total),
-    });
-
-    if (res.status === 308) {
+    if (res?.status === 308) {
       // Advance strictly to Google's confirmed byte offset
       const match = res.rangeHeader?.match(/bytes=0-(\d+)/i);
       if (match) {
         offset = Number(match[1]) + 1;
       } else {
-        offset = end + 1;
+        offset = checkStatus ? 0 : end + 1;
       }
+      if (!checkStatus) failures = 0;
+      checkStatus = false;
       opts.onProgress(offset, total);
       continue;
     }
 
-    if (res.status >= 200 && res.status < 300) {
-      opts.onProgress(total, total);
-      const parsed = JSON.parse(res.responseText) as GoogleDriveUploadResult;
-      if (!parsed.id) throw new Error('Google Drive did not return a file ID.');
-      return parsed;
+    if (res && res.status < 500 && res.status !== 429 && res.status !== 408) {
+      throw new UploadRejectedError(`Google Drive upload failed (HTTP ${res.status}).`);
     }
 
-    throw new Error(`Google Drive upload failed (HTTP ${res.status}).`);
+    if (failures >= RETRY_DELAYS_MS.length) throw failure;
+    await delay(RETRY_DELAYS_MS[failures], opts.signal);
+    failures += 1;
+    checkStatus = true;
   }
-
-  throw new Error('Upload ended before Google Drive confirmed completion.');
 }

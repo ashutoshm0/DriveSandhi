@@ -1,5 +1,6 @@
-import type { ConnectedAccount } from '@prisma/client';
+import type { ConnectedAccount, Prisma } from '@prisma/client';
 import { prisma } from '../lib/prisma.js';
+import { AppError } from '../lib/errors.js';
 import { logger } from '../lib/logger.js';
 import {
   ensureRootDriveFolder,
@@ -90,15 +91,18 @@ export async function syncSingleAccount(account: ConnectedAccount): Promise<Sync
         mimeType: true,
         sizeBytes: true,
         webViewLink: true,
-        thumbnailLink: true,
         driveModifiedAt: true,
       },
     });
     const existingByDriveId = new Map(existingRows.map((r) => [r.driveFileId, r]));
 
+    const links = await prisma.driveFolderLink.findMany({ where: { connectedAccountId: account.id } });
+    const linkedFolderIds = new Map(links.map((l) => [l.driveFolderId, l.folderId]));
+
     while (queue.length > 0) {
       const current = queue.shift()!;
       const children = await listDriveFolderChildren(account, current.driveFolderId);
+      const newFiles: Prisma.FileItemCreateManyInput[] = [];
 
       for (const item of children) {
         if (item.trashed) continue;
@@ -106,18 +110,29 @@ export async function syncSingleAccount(account: ConnectedAccount): Promise<Sync
         if (item.mimeType === FOLDER_MIME) {
           if (current.depth < 12 && !visitedDriveFolders.has(item.id)) {
             visitedDriveFolders.add(item.id);
-            const virtualFolder = await getOrCreateVirtualFolder(
-              account.userId,
-              current.virtualParentId,
-              item.name,
-              folderCache
-            );
-            if (virtualFolder.created) {
-              result.foldersAdded += 1;
+            let virtualFolderId = linkedFolderIds.get(item.id);
+            if (virtualFolderId === undefined) {
+              const virtualFolder = await getOrCreateVirtualFolder(
+                account.userId,
+                current.virtualParentId,
+                item.name,
+                folderCache
+              );
+              if (virtualFolder.created) {
+                result.foldersAdded += 1;
+              }
+              virtualFolderId = virtualFolder.id;
+              await prisma.driveFolderLink.create({
+                data: {
+                  connectedAccountId: account.id,
+                  driveFolderId: item.id,
+                  folderId: virtualFolderId,
+                },
+              });
             }
             queue.push({
               driveFolderId: item.id,
-              virtualParentId: virtualFolder.id,
+              virtualParentId: virtualFolderId,
               depth: current.depth + 1,
             });
           }
@@ -128,29 +143,26 @@ export async function syncSingleAccount(account: ConnectedAccount): Promise<Sync
         const existing = existingByDriveId.get(item.id);
 
         if (!existing) {
-          await prisma.fileItem.create({
-            data: {
-              userId: account.userId,
-              connectedAccountId: account.id,
-              folderId: current.virtualParentId,
-              driveFileId: item.id,
-              name: item.name.slice(0, 255),
-              mimeType: item.mimeType.slice(0, 191),
-              sizeBytes: item.sizeBytes,
-              webViewLink: item.webViewLink?.slice(0, 1000) ?? null,
-              thumbnailLink: item.thumbnailLink?.slice(0, 1000) ?? null,
-              driveModifiedAt: item.modifiedTime,
-              isGoogleWorkspace: item.isGoogleWorkspace,
-            },
+          newFiles.push({
+            userId: account.userId,
+            connectedAccountId: account.id,
+            folderId: current.virtualParentId,
+            driveFileId: item.id,
+            name: item.name.slice(0, 255),
+            mimeType: item.mimeType.slice(0, 191),
+            sizeBytes: item.sizeBytes,
+            webViewLink: item.webViewLink?.slice(0, 1000) ?? null,
+            thumbnailLink: item.thumbnailLink?.slice(0, 1000) ?? null,
+            driveModifiedAt: item.modifiedTime,
+            isGoogleWorkspace: item.isGoogleWorkspace,
           });
-          result.filesAdded += 1;
         } else {
+          // thumbnailLink is left out: Google rotates it, which would mark every file as updated
           const changed =
             existing.name !== item.name ||
             existing.mimeType !== item.mimeType ||
             existing.sizeBytes !== item.sizeBytes ||
             existing.webViewLink !== (item.webViewLink ?? null) ||
-            existing.thumbnailLink !== (item.thumbnailLink ?? null) ||
             (existing.driveModifiedAt?.getTime() ?? null) !== (item.modifiedTime?.getTime() ?? null);
 
           if (changed) {
@@ -169,6 +181,12 @@ export async function syncSingleAccount(account: ConnectedAccount): Promise<Sync
             result.filesUpdated += 1;
           }
         }
+      }
+
+      if (newFiles.length > 0) {
+        // skipDuplicates: an upload finishing during the sync may have saved the same file already
+        const added = await prisma.fileItem.createMany({ data: newFiles, skipDuplicates: true });
+        result.filesAdded += added.count;
       }
     }
 
@@ -245,4 +263,31 @@ export async function syncUserAccounts(
   }
 
   return summary;
+}
+
+export interface SyncJob {
+  running: boolean;
+  sync: SyncSummary | null;
+}
+
+// shortcut: kept in this process only, move to MySQL when running more than one backend instance
+const syncJobs = new Map<string, SyncJob>();
+
+export function getSyncJob(userId: string): SyncJob {
+  return syncJobs.get(userId) ?? { running: false, sync: null };
+}
+
+// Runs in the background so a large Drive cannot hit the proxy's request timeout
+export function startUserSync(userId: string, accountId?: string): void {
+  if (getSyncJob(userId).running) {
+    throw new AppError(409, 'A sync is already running. Please wait for it to finish.', 'SYNC_RUNNING');
+  }
+  syncJobs.set(userId, { running: true, sync: null });
+  void syncUserAccounts(userId, accountId).then(
+    (sync) => syncJobs.set(userId, { running: false, sync }),
+    (err) => {
+      logger.error('Sync failed', { userId, error: err instanceof Error ? err.message : String(err) });
+      syncJobs.set(userId, { running: false, sync: null });
+    }
+  );
 }
