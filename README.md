@@ -4,6 +4,14 @@ Connect multiple Google Drive accounts and use them like one simple, unified sto
 
 Inspired by [zenhosta/9drive](https://github.com/zenhosta/9drive) — streamlined for everyday users: sign in with Google, connect extra Drives, and start uploading right away.
 
+![DriveSandhi dashboard showing three Google Drives combined into one storage bar and file list](docs/images/dashboard.png)
+
+## Screenshots
+
+| Connected Drives | Sign in |
+| --- | --- |
+| ![Connected Drives page with storage used per Google account](docs/images/drives.png) | ![Sign-in page with Google and email options](docs/images/sign-in.png) |
+
 ## Features (v1)
 
 - **Simple sign-in:** Email/password registration & login, or **Continue with Google** (automatically connects your first Google Drive).
@@ -25,6 +33,94 @@ Inspired by [zenhosta/9drive](https://github.com/zenhosta/9drive) — streamline
 - **Frontend:** React 19, Vite 6, TypeScript, Tailwind CSS 4
 - **Backend:** Express 5, TypeScript, Prisma 6, MySQL 8.4, `googleapis`
 - **Deployment:** Docker Compose (`mysql`, `backend` with auto-migrations, `frontend` with Nginx reverse proxy)
+
+## Architecture
+
+```mermaid
+flowchart TD
+  user(("User"))
+  subgraph frontend["Frontend (React)"]
+    pages["Pages<br/>Auth, Dashboard, Accounts, Settings"]
+    upload["Upload context<br/>UploadContext.tsx"]
+    api["API client<br/>client.ts"]
+  end
+
+  subgraph entry["Backend (Express)"]
+    app["Express app<br/>app.ts"]
+    authM["Auth middleware<br/>auth.ts"]
+  end
+
+  subgraph routes["Routes"]
+    authR["Auth routes<br/>auth.routes.ts"]
+    filesR["File and folder routes<br/>file.routes.ts, folder.routes.ts"]
+    uploadR["Upload routes<br/>upload.routes.ts"]
+    storageR["Storage routes<br/>storage.routes.ts"]
+    settingsR["Settings routes<br/>settings.routes.ts"]
+  end
+
+  subgraph services["Services"]
+    authS["Auth service<br/>auth.service.ts"]
+    quota["Quota service<br/>quota.service.ts"]
+    sync["Sync service<br/>sync.service.ts"]
+    drive["Google Drive service<br/>google-drive.service.ts"]
+    settingsS["Settings service<br/>settings.service.ts"]
+  end
+
+  mysql[("MySQL")]
+  google{{"Google OAuth and Drive API"}}
+
+  user --> pages
+  pages --> api
+  pages -->|"adds files"| upload
+  upload -->|"starts and finishes uploads"| api
+  upload ==>|"file data goes straight to Drive"| google
+  api -->|"/api requests"| app
+  app --> authM
+  app --> authR
+  authM -->|"signed-in requests"| filesR & uploadR & storageR & settingsR
+  authR --> authS
+  authS -->|"connects a Drive"| drive
+  filesR -->|"preview, download, rename, trash"| drive
+  uploadR -->|"picks a Drive"| quota
+  uploadR -->|"creates upload session"| drive
+  storageR --> sync
+  storageR --> quota
+  settingsR --> settingsS
+  sync --> drive
+  quota --> drive
+  drive -->|"reads OAuth keys"| settingsS
+  drive --> google
+  services -->|"accounts, folders, file list, encrypted tokens"| mysql
+
+  click app "https://github.com/ashutoshm0/DriveSandhi/blob/main/backend/src/app.ts"
+  click authR "https://github.com/ashutoshm0/DriveSandhi/blob/main/backend/src/routes/auth.routes.ts"
+  click authS "https://github.com/ashutoshm0/DriveSandhi/blob/main/backend/src/services/auth.service.ts"
+  click authM "https://github.com/ashutoshm0/DriveSandhi/blob/main/backend/src/middleware/auth.ts"
+  click filesR "https://github.com/ashutoshm0/DriveSandhi/blob/main/backend/src/routes/file.routes.ts"
+  click uploadR "https://github.com/ashutoshm0/DriveSandhi/blob/main/backend/src/routes/upload.routes.ts"
+  click storageR "https://github.com/ashutoshm0/DriveSandhi/blob/main/backend/src/routes/storage.routes.ts"
+  click settingsR "https://github.com/ashutoshm0/DriveSandhi/blob/main/backend/src/routes/settings.routes.ts"
+  click quota "https://github.com/ashutoshm0/DriveSandhi/blob/main/backend/src/services/quota.service.ts"
+  click sync "https://github.com/ashutoshm0/DriveSandhi/blob/main/backend/src/services/sync.service.ts"
+  click drive "https://github.com/ashutoshm0/DriveSandhi/blob/main/backend/src/services/google-drive.service.ts"
+  click settingsS "https://github.com/ashutoshm0/DriveSandhi/blob/main/backend/src/services/settings.service.ts"
+  click pages "https://github.com/ashutoshm0/DriveSandhi/tree/main/frontend/src/pages"
+  click upload "https://github.com/ashutoshm0/DriveSandhi/blob/main/frontend/src/context/UploadContext.tsx"
+  click api "https://github.com/ashutoshm0/DriveSandhi/blob/main/frontend/src/api/client.ts"
+
+  classDef rose fill:#ffe4e6,stroke:#e11d48,color:#881337
+  classDef blue fill:#dbeafe,stroke:#2563eb,color:#172554
+  classDef amber fill:#fef3c7,stroke:#d97706,color:#78350f
+  classDef mint fill:#dcfce7,stroke:#16a34a,color:#14532d
+  classDef indigo fill:#e0e7ff,stroke:#4f46e5,color:#312e81
+  class pages,upload,api rose
+  class app,authM blue
+  class authR,filesR,uploadR,storageR,settingsR amber
+  class authS,quota,sync,drive,settingsS mint
+  class user,mysql,google indigo
+```
+
+Based on the [interactive GitDiagram](https://gitdiagram.com/ashutoshm0/drivesandhi), with connections corrected against the code.
 
 ## Quick Start
 
