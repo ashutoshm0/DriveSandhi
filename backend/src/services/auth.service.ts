@@ -144,7 +144,7 @@ export async function startGoogleOAuth(params: {
   mode: 'LOGIN' | 'CONNECT';
   userId?: string;
   returnTo?: string;
-}): Promise<string> {
+}): Promise<{ url: string; state: string }> {
   const state = randomToken(32);
   const { codeVerifier, codeChallenge } = generatePkcePair();
 
@@ -164,7 +164,7 @@ export async function startGoogleOAuth(params: {
     .deleteMany({ where: { expiresAt: { lt: new Date() } } })
     .catch(() => {});
 
-  return buildGoogleAuthUrl(state, codeChallenge);
+  return { url: await buildGoogleAuthUrl(state, codeChallenge), state };
 }
 
 async function upsertConnectedDriveAccount(params: {
@@ -298,24 +298,24 @@ export async function handleGoogleOAuthCallback(params: {
   }
 
   // LOGIN mode: find or create user AND automatically connect their first Google Drive
-  let user = await prisma.user.findFirst({
-    where: {
-      OR: [
-        { googleSub: profile.sub },
-        ...(profile.emailVerified ? [{ email: profile.email }] : []),
-      ],
-    },
-  });
+  let user = await prisma.user.findUnique({ where: { googleSub: profile.sub } });
 
   if (user) {
     user = await prisma.user.update({
       where: { id: user.id },
       data: {
-        googleSub: user.googleSub ?? profile.sub,
         avatarUrl: user.avatarUrl ?? profile.picture,
       },
     });
   } else {
+    // Never join accounts by email: password sign-up does not prove who owns the address
+    if (await prisma.user.findUnique({ where: { email: profile.email } })) {
+      throw new AppError(
+        409,
+        'An account with this email already exists. Sign in with your password, then connect Google Drive from Accounts.',
+        'EMAIL_IN_USE'
+      );
+    }
     const userCount = await prisma.user.count();
     user = await prisma.user.create({
       data: {

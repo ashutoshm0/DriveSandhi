@@ -42,8 +42,9 @@ In `.env`, make sure these match Docker's port (`8080`):
 APP_ORIGIN=http://localhost:8080
 FRONTEND_URL=http://localhost:8080
 GOOGLE_REDIRECT_URI=http://localhost:8080/api/auth/google/callback
-COOKIE_SECURE=false
 ```
+
+Also change `MYSQL_ROOT_PASSWORD` and `MYSQL_PASSWORD`. Compose refuses to start while any of these secrets is empty.
 
 Start everything:
 
@@ -53,7 +54,7 @@ docker compose up --build -d
 
 The backend container automatically runs `prisma migrate deploy` once MySQL is healthy. Open **http://localhost:8080**.
 
-> **Production HTTPS:** Put a reverse proxy (Caddy, Nginx, Traefik, or Cloudflare Tunnel) in front of the app with HTTPS, update `APP_ORIGIN`, `FRONTEND_URL`, and `GOOGLE_REDIRECT_URI` to your `https://` domain, and set `COOKIE_SECURE=true`.
+> **Production HTTPS:** Put a reverse proxy (Caddy, Nginx, Traefik, or Cloudflare Tunnel) in front of the app with HTTPS, update `APP_ORIGIN`, `FRONTEND_URL`, and `GOOGLE_REDIRECT_URI` to your `https://` domain. Cookies become HTTPS-only automatically when `APP_ORIGIN` is `https://`.
 
 ## 3. Option B — Local Development
 

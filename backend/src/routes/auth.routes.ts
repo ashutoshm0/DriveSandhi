@@ -1,10 +1,15 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { getEnv, REFRESH_COOKIE_NAME } from '../config/env.js';
+import { getEnv, OAUTH_STATE_COOKIE_NAME, REFRESH_COOKIE_NAME } from '../config/env.js';
 import { AppError } from '../lib/errors.js';
 import { prisma } from '../lib/prisma.js';
 import { verifyRecaptchaToken } from '../lib/recaptcha.js';
-import { clearAuthCookies, setAuthCookies } from '../lib/tokens.js';
+import {
+  clearAuthCookies,
+  clearOAuthStateCookie,
+  setAuthCookies,
+  setOAuthStateCookie,
+} from '../lib/tokens.js';
 import { optionalAuth, requireAuth } from '../middleware/auth.js';
 import { authRateLimiter } from '../middleware/rateLimit.js';
 import {
@@ -106,18 +111,20 @@ authRouter.get('/me', requireAuth, async (req, res) => {
 
 authRouter.get('/google', authRateLimiter, async (req, res) => {
   const returnTo = typeof req.query.returnTo === 'string' ? req.query.returnTo : '/';
-  const authUrl = await startGoogleOAuth({ mode: 'LOGIN', returnTo });
-  res.redirect(authUrl);
+  const { url, state } = await startGoogleOAuth({ mode: 'LOGIN', returnTo });
+  setOAuthStateCookie(res, state);
+  res.redirect(url);
 });
 
 authRouter.get('/google/connect', authRateLimiter, requireAuth, async (req, res) => {
   const returnTo = typeof req.query.returnTo === 'string' ? req.query.returnTo : '/accounts';
-  const authUrl = await startGoogleOAuth({
+  const { url, state } = await startGoogleOAuth({
     mode: 'CONNECT',
     userId: req.user!.id,
     returnTo,
   });
-  res.json({ url: authUrl });
+  setOAuthStateCookie(res, state);
+  res.json({ url });
 });
 
 authRouter.get('/google/callback', optionalAuth, async (req, res) => {
@@ -136,6 +143,14 @@ authRouter.get('/google/callback', optionalAuth, async (req, res) => {
     res.redirect(`${frontendUrl}/?authError=${encodeURIComponent('Missing Google sign-in parameters.')}`);
     return;
   }
+
+  if (req.cookies?.[OAUTH_STATE_COOKIE_NAME] !== state) {
+    res.redirect(
+      `${frontendUrl}/?authError=${encodeURIComponent('This Google link was started in another browser or tab. Please try again.')}`
+    );
+    return;
+  }
+  clearOAuthStateCookie(res);
 
   try {
     const result = await handleGoogleOAuthCallback({

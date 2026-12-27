@@ -1,5 +1,12 @@
 import { z } from 'zod';
 
+// Published example values must never be usable as real keys
+const secretSchema = (name: string) =>
+  z
+    .string()
+    .min(32, `${name} must be at least 32 characters (64 random hex chars recommended)`)
+    .refine((v) => !v.startsWith('replace-'), `${name} is still the example value. Generate a random one`);
+
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(4000),
@@ -7,11 +14,11 @@ const envSchema = z.object({
   APP_ORIGIN: z.string().url().default('http://localhost:5173'),
   FRONTEND_URL: z.string().url().default('http://localhost:5173'),
   COOKIE_SECURE: z
-    .enum(['true', 'false'])
+    .enum(['true', 'false', ''])
     .optional()
-    .transform((v) => v === 'true'),
-  JWT_SECRET: z.string().min(32, 'JWT_SECRET must be at least 32 characters'),
-  ENCRYPTION_KEY: z.string().min(32, 'ENCRYPTION_KEY must be at least 32 characters (64 hex chars recommended)'),
+    .transform((v) => (v ? v === 'true' : undefined)),
+  JWT_SECRET: secretSchema('JWT_SECRET'),
+  ENCRYPTION_KEY: secretSchema('ENCRYPTION_KEY'),
   GOOGLE_CLIENT_ID: z.string().optional().default(''),
   GOOGLE_CLIENT_SECRET: z.string().optional().default(''),
   GOOGLE_REDIRECT_URI: z.string().url().optional().default('http://localhost:4000/api/auth/google/callback'),
@@ -54,6 +61,7 @@ export const GOOGLE_DRIVE_SCOPES = [
 
 export const ACCESS_COOKIE_NAME = 'ds_access';
 export const REFRESH_COOKIE_NAME = 'ds_refresh';
+export const OAUTH_STATE_COOKIE_NAME = 'ds_oauth';
 export const ACCESS_TOKEN_TTL_SECONDS = 15 * 60; // 15 minutes
 export const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 export const OAUTH_STATE_TTL_MS = 10 * 60 * 1000; // 10 minutes
