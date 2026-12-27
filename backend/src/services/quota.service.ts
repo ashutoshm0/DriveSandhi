@@ -1,7 +1,7 @@
 import type { ConnectedAccount, UploadSession } from '@prisma/client';
 import { prisma } from '../lib/prisma.js';
 import { AppError, bigIntToSafeNumber } from '../lib/errors.js';
-import { QUOTA_STALE_MS, UPLOAD_SESSION_TTL_MS } from '../config/env.js';
+import { QUOTA_STALE_MS, UPLOAD_MIN_BYTES_PER_MS, UPLOAD_SESSION_TTL_MS } from '../config/env.js';
 import { fetchDriveQuota } from './google-drive.service.js';
 
 export interface AccountSummary {
@@ -208,7 +208,9 @@ export async function reserveUpload(
         expectedSize: upload.sizeBytes,
         driveSessionUri: '',
         status: 'PENDING',
-        expiresAt: new Date(Date.now() + UPLOAD_SESSION_TTL_MS),
+        expiresAt: new Date(
+          Date.now() + UPLOAD_SESSION_TTL_MS + Number(upload.sizeBytes) / UPLOAD_MIN_BYTES_PER_MS
+        ),
       },
     });
     return { account: accounts.find((a) => a.id === chosen.id)!, session };

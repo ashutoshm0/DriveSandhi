@@ -2,11 +2,12 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useRef,
   useState,
   type ReactNode,
 } from 'react';
-import { api, ApiError } from '../api/client';
+import { api, ApiError, attemptSessionRefresh } from '../api/client';
 import { delay, uploadFileDirectToGoogleDrive, UploadRejectedError } from '../api/directUpload';
 import { useToast } from './ToastContext';
 
@@ -34,6 +35,7 @@ interface UploadSession {
 
 const MAX_PARALLEL_UPLOADS = 3;
 const REFRESH_INTERVAL_MS = 2000;
+const SESSION_RENEW_MS = 10 * 60 * 1000;
 
 // Large batches can outrun the API rate limit, so wait as told instead of failing the file
 async function waitOutRateLimit<T>(request: () => Promise<T>, signal: AbortSignal): Promise<T> {
@@ -86,6 +88,25 @@ export function UploadProvider({ children }: { children: ReactNode }) {
     if (!session) return;
     sessionsRef.current.delete(taskId);
     await api.uploads.cancel(session.uploadId).catch(() => {});
+  }, []);
+
+  // Closing the page ends its uploads, so give back the space they reserved
+  useEffect(() => {
+    const onPageHide = (event: PageTransitionEvent) => {
+      if (event.persisted) return;
+      for (const session of sessionsRef.current.values()) {
+        if (!session.driveFileId) void api.uploads.cancel(session.uploadId).catch(() => {});
+      }
+    };
+    // A long upload makes no API calls; without renewal the request above would be rejected
+    const renewTimer = window.setInterval(() => {
+      if (controllersRef.current.size > 0) void attemptSessionRefresh();
+    }, SESSION_RENEW_MS);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      window.removeEventListener('pagehide', onPageHide);
+      window.clearInterval(renewTimer);
+    };
   }, []);
 
   // Many small files finish close together; refresh the file list once for all of them

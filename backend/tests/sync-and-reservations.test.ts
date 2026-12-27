@@ -1,11 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { google } from 'googleapis';
+import request from 'supertest';
 
 const db = vi.hoisted(() => ({ prisma: {} as Record<string, any> }));
 vi.mock('../src/lib/prisma.js', () => db);
 
+import { createApp } from '../src/app.js';
 import { resetEnvCache } from '../src/config/env.js';
 import { encryptSecret } from '../src/lib/crypto.js';
+import { signAccessToken } from '../src/lib/tokens.js';
 import { reserveUpload } from '../src/services/quota.service.js';
 import { getSyncJob, startUserSync, syncSingleAccount } from '../src/services/sync.service.js';
 
@@ -93,10 +96,27 @@ describe('sync', () => {
   });
 
   it('does not bring back a folder deleted in the app', async () => {
-    links = [{ driveFolderId: 'd1', folderId: null }];
+    await syncSingleAccount(account());
+    const moveRows = (rows: any[], key: string) => async ({ where, data }: any) => {
+      rows.filter((r) => r[key] === where[key]).forEach((r) => Object.assign(r, data));
+    };
+    db.prisma.folder.findFirst = async ({ where }: any) => folders.find((f) => f.id === where.id);
+    db.prisma.folder.updateMany = moveRows(folders, 'parentId');
+    db.prisma.folder.delete = async ({ where }: any) => {
+      folders = folders.filter((f) => f.id !== where.id);
+    };
+    db.prisma.fileItem.updateMany = moveRows(files, 'folderId');
+    db.prisma.driveFolderLink.updateMany = moveRows(links, 'folderId');
+    db.prisma.$transaction = (steps: Promise<unknown>[]) => Promise.all(steps);
+
+    const token = signAccessToken({ sub: 'u', email: 'e', role: 'USER', sid: 's' });
+    const res = await request(createApp()).delete('/api/folders/v1').set('Authorization', `Bearer ${token}`);
+    expect(res.status).toBe(200);
+    drive.d1.push({ id: 'f2', name: 'two.txt', mimeType: 'text/plain' });
+
     expect(await syncSingleAccount(account())).toMatchObject({ status: 'ok', foldersAdded: 0, filesAdded: 1 });
     expect(folders).toHaveLength(0);
-    expect(files[0].folderId).toBeNull();
+    expect(files.map((f) => f.folderId)).toEqual([null, null]);
   });
 
   it('does not mark files as updated when only the thumbnail link rotates', async () => {
@@ -148,5 +168,13 @@ describe('reserveUpload', () => {
     expect((await reserve(6n * MB)).account.id).toBe('b');
     await expect(reserve(6n * MB)).rejects.toMatchObject({ code: 'STORAGE_RESERVED' });
     await expect(reserve(50n * MB)).rejects.toMatchObject({ code: 'INSUFFICIENT_STORAGE' });
+  });
+
+  it('holds space longer for bigger files', async () => {
+    db.prisma.connectedAccount.findMany = async () => [acc('a', 20_000n * MB)];
+    const minutes = async (size: bigint) =>
+      ((await reserve(size)).session.expiresAt.getTime() - Date.now()) / 60_000;
+    expect(await minutes(1n)).toBeCloseTo(60, 0);
+    expect(await minutes(15_000n * MB)).toBeGreaterThan(240);
   });
 });

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { uploadFileDirectToGoogleDrive, UploadRejectedError } from '../../frontend/src/api/directUpload.js';
 
-type Reply = { status: number; range?: string } | 'offline';
+type Reply = { status: number; range?: string } | 'offline' | 'silent';
 
 // Simulates Google's resumable endpoint; `script` overrides the reply to the next requests
 let received: number;
@@ -15,10 +15,13 @@ class FakeXhr {
   responseText = '';
   onload?: () => void;
   onerror?: () => void;
+  onabort?: () => void;
   private headers: Record<string, string> = {};
   private range: string | null = null;
   open() {}
-  abort() {}
+  abort() {
+    this.onabort?.();
+  }
   setRequestHeader(name: string, value: string) {
     this.headers[name] = value;
   }
@@ -30,6 +33,7 @@ class FakeXhr {
     requests.push(contentRange);
     queueMicrotask(() => {
       const forced = script.shift();
+      if (forced === 'silent') return;
       if (forced === 'offline') return this.onerror?.();
       if (forced) {
         this.status = forced.status;
@@ -78,7 +82,7 @@ describe('direct upload', () => {
     expect(requests).toEqual(['whole']);
   });
 
-  it.each<Reply>(['offline', { status: 503 }, { status: 429 }])('continues after %j mid-file', async (reply) => {
+  it.each<Reply>(['offline', 'silent', { status: 503 }, { status: 429 }])('continues after %j mid-file', async (reply) => {
     script = [null, reply];
     const result = upload(25);
     await vi.runAllTimersAsync();

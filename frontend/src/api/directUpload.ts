@@ -16,6 +16,8 @@ interface GoogleDriveUploadResult {
 /** Google refused the session itself, so it cannot be resumed */
 export class UploadRejectedError extends Error {}
 
+// A connection can go silent without reporting an error
+const STALL_TIMEOUT_MS = 60_000;
 const RETRY_DELAYS_MS = [1000, 2000, 4000, 8000, 16000];
 
 export function delay(ms: number, signal: AbortSignal): Promise<void> {
@@ -53,16 +55,29 @@ function sendChunk(params: {
       xhr.abort();
       reject(new DOMException('Upload canceled', 'AbortError'));
     };
+    let stallTimer: ReturnType<typeof setTimeout>;
+    const restartStallTimer = () => {
+      clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => {
+        reject(new Error('The connection to Google Drive stopped responding. Press Retry to continue this upload.'));
+        xhr.abort();
+      }, STALL_TIMEOUT_MS);
+    };
+    const cleanUp = () => {
+      clearTimeout(stallTimer);
+      params.signal.removeEventListener('abort', handleAbort);
+    };
     params.signal.addEventListener('abort', handleAbort, { once: true });
 
     xhr.upload.onprogress = (evt) => {
+      restartStallTimer();
       if (evt.lengthComputable) {
         params.onChunkProgress(evt.loaded);
       }
     };
 
     xhr.onload = () => {
-      params.signal.removeEventListener('abort', handleAbort);
+      cleanUp();
       resolve({
         status: xhr.status,
         responseText: xhr.responseText,
@@ -71,7 +86,7 @@ function sendChunk(params: {
     };
 
     xhr.onerror = () => {
-      params.signal.removeEventListener('abort', handleAbort);
+      cleanUp();
       reject(
         new Error(
           'Browser could not upload directly to Google Drive. Check your connection or allowed Origin settings.'
@@ -80,10 +95,11 @@ function sendChunk(params: {
     };
 
     xhr.onabort = () => {
-      params.signal.removeEventListener('abort', handleAbort);
+      cleanUp();
       reject(new DOMException('Upload canceled', 'AbortError'));
     };
 
+    restartStallTimer();
     xhr.send(params.chunk);
   });
 }

@@ -27,7 +27,7 @@ export class ApiError extends Error {
 
 let refreshPromise: Promise<boolean> | null = null;
 
-async function attemptSessionRefresh(): Promise<boolean> {
+export async function attemptSessionRefresh(): Promise<boolean> {
   if (!refreshPromise) {
     refreshPromise = fetch(`${API_BASE}/api/auth/refresh`, {
       method: 'POST',
@@ -133,13 +133,19 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(accountId ? { accountId } : {}),
       });
+      let failedChecks = 0;
       for (;;) {
         await new Promise((resolve) => setTimeout(resolve, 1000));
-        const job = await apiRequest<{
-          running: boolean;
-          sync: SyncSummary | null;
-          summary?: StorageSummary;
-        }>('/api/storage/sync');
+        let job: { running: boolean; sync: SyncSummary | null; summary?: StorageSummary };
+        try {
+          job = await apiRequest('/api/storage/sync');
+          failedChecks = 0;
+        } catch (err) {
+          // The sync keeps running on the server, so a brief network problem is not a failure
+          failedChecks += 1;
+          if (failedChecks >= 5) throw err;
+          continue;
+        }
         if (job.sync && job.summary) return { sync: job.sync, summary: job.summary };
         if (!job.running) throw new ApiError(500, 'Sync was interrupted. Please try again.');
       }
@@ -186,6 +192,7 @@ export const api = {
         body: JSON.stringify({ driveFileId }),
       }),
     cancel: (uploadId: string) =>
-      apiRequest<{ ok: boolean }>(`/api/uploads/${uploadId}/cancel`, { method: 'POST' }),
+      // keepalive lets the request finish when the page is closing
+      apiRequest<{ ok: boolean }>(`/api/uploads/${uploadId}/cancel`, { method: 'POST', keepalive: true }),
   },
 };

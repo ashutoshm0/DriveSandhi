@@ -146,6 +146,9 @@ uploadRouter.post('/:uploadId/complete', async (req, res) => {
   }
 
   const savedFile = await prisma.$transaction(async (tx) => {
+    // Same lock as reserveUpload: files finishing together would otherwise deadlock on the account row
+    await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId} FOR UPDATE`;
+
     const file = await tx.fileItem.upsert({
       where: {
         connectedAccountId_driveFileId: {
