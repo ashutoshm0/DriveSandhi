@@ -86,6 +86,13 @@ export function App() {
     }
   }, [pushToast]);
 
+  // AuthPage shows this when signed out; signed-in users (failed Drive connect) need a toast
+  useEffect(() => {
+    if (loading || !authError) return;
+    if (user) pushToast(authError, 'error');
+    setAuthError(null);
+  }, [authError, loading, pushToast, user]);
+
   // Debounce search
   useEffect(() => {
     const timer = window.setTimeout(() => setSearchQuery(searchInput.trim()), 250);
