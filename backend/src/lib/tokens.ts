@@ -3,6 +3,8 @@ import type { CookieOptions, Response } from 'express';
 import {
   ACCESS_COOKIE_NAME,
   ACCESS_TOKEN_TTL_SECONDS,
+  OAUTH_STATE_COOKIE_NAME,
+  OAUTH_STATE_TTL_MS,
   REFRESH_COOKIE_NAME,
   REFRESH_TOKEN_TTL_MS,
   getEnv,
@@ -47,7 +49,7 @@ function baseCookieOptions(): CookieOptions {
   return {
     httpOnly: true,
     sameSite: 'lax',
-    secure: env.COOKIE_SECURE ?? env.NODE_ENV === 'production',
+    secure: env.COOKIE_SECURE ?? env.APP_ORIGIN.startsWith('https://'),
     path: '/',
   };
 }
@@ -63,6 +65,19 @@ export function setAuthCookies(res: Response, accessToken: string, refreshToken:
     maxAge: REFRESH_TOKEN_TTL_MS,
     path: '/api/auth',
   });
+}
+
+// Ties the Google round trip to the browser that started it
+export function setOAuthStateCookie(res: Response, state: string): void {
+  res.cookie(OAUTH_STATE_COOKIE_NAME, state, {
+    ...baseCookieOptions(),
+    maxAge: OAUTH_STATE_TTL_MS,
+    path: '/api/auth/google',
+  });
+}
+
+export function clearOAuthStateCookie(res: Response): void {
+  res.clearCookie(OAUTH_STATE_COOKIE_NAME, { ...baseCookieOptions(), path: '/api/auth/google' });
 }
 
 export function clearAuthCookies(res: Response): void {
