@@ -1,0 +1,201 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  USER
+  ADMIN
+}
+
+enum OAuthMode {
+  LOGIN
+  CONNECT
+}
+
+enum SyncStatus {
+  ACTIVE
+  NEEDS_RECONNECT
+  ERROR
+}
+
+enum UploadStatus {
+  PENDING
+  COMPLETED
+  CANCELED
+  EXPIRED
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique @db.VarChar(191)
+  passwordHash String?  @map("password_hash") @db.VarChar(255)
+  name         String   @db.VarChar(120)
+  avatarUrl    String?  @map("avatar_url") @db.VarChar(500)
+  googleSub    String?  @unique @map("google_sub") @db.VarChar(128)
+  role         UserRole @default(USER)
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  sessions          Session[]
+  oauthStates       OAuthState[]
+  connectedAccounts ConnectedAccount[]
+  folders           Folder[]
+  files             FileItem[]
+  uploadSessions    UploadSession[]
+  updatedSettings   SystemSettings[]
+
+  @@map("users")
+}
+
+model Session {
+  id        String    @id @default(cuid())
+  userId    String    @map("user_id")
+  tokenHash String    @unique @map("token_hash") @db.VarChar(64)
+  userAgent String?   @map("user_agent") @db.VarChar(255)
+  expiresAt DateTime  @map("expires_at")
+  revokedAt DateTime? @map("revoked_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+model OAuthState {
+  id                    String    @id @default(cuid())
+  stateHash             String    @unique @map("state_hash") @db.VarChar(64)
+  codeVerifierEncrypted String    @map("code_verifier_encrypted") @db.Text
+  mode                  OAuthMode
+  userId                String?   @map("user_id")
+  returnTo              String?   @map("return_to") @db.VarChar(255)
+  expiresAt             DateTime  @map("expires_at")
+  usedAt                DateTime? @map("used_at")
+  createdAt             DateTime  @default(now()) @map("created_at")
+
+  user User? @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([expiresAt])
+  @@map("oauth_states")
+}
+
+model SystemSettings {
+  id                          String   @id @db.VarChar(32)
+  googleClientIdEncrypted     String?  @map("google_client_id_encrypted") @db.Text
+  googleClientSecretEncrypted String?  @map("google_client_secret_encrypted") @db.Text
+  googleRedirectUri           String?  @map("google_redirect_uri") @db.VarChar(500)
+  recaptchaEnabled            Boolean  @default(false) @map("recaptcha_enabled")
+  recaptchaSiteKey            String?  @map("recaptcha_site_key") @db.VarChar(255)
+  recaptchaSecretEncrypted    String?  @map("recaptcha_secret_encrypted") @db.Text
+  updatedById                 String?  @map("updated_by_id")
+  updatedAt                   DateTime @updatedAt @map("updated_at")
+
+  updatedBy User? @relation(fields: [updatedById], references: [id], onDelete: SetNull)
+
+  @@map("system_settings")
+}
+
+model ConnectedAccount {
+  id                    String     @id @default(cuid())
+  userId                String     @map("user_id")
+  googleSub             String     @map("google_sub") @db.VarChar(128)
+  email                 String     @db.VarChar(191)
+  displayName           String     @map("display_name") @db.VarChar(120)
+  avatarUrl             String?    @map("avatar_url") @db.VarChar(500)
+  accessTokenEncrypted  String?    @map("access_token_encrypted") @db.Text
+  refreshTokenEncrypted String?    @map("refresh_token_encrypted") @db.Text
+  tokenExpiresAt        DateTime?  @map("token_expires_at")
+  driveFolderId         String?    @map("drive_folder_id") @db.VarChar(128)
+  storageLimit          BigInt?    @map("storage_limit")
+  storageUsed           BigInt     @default(0) @map("storage_used")
+  storageFree           BigInt?    @map("storage_free")
+  quotaSyncedAt         DateTime?  @map("quota_synced_at")
+  lastSyncedAt          DateTime?  @map("last_synced_at")
+  syncStatus            SyncStatus @default(ACTIVE) @map("sync_status")
+  syncError             String?    @map("sync_error") @db.VarChar(500)
+  colorIndex            Int        @default(0) @map("color_index")
+  createdAt             DateTime   @default(now()) @map("created_at")
+  updatedAt             DateTime   @updatedAt @map("updated_at")
+
+  user           User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  files          FileItem[]
+  uploadSessions UploadSession[]
+
+  @@unique([userId, googleSub])
+  @@index([userId])
+  @@map("connected_accounts")
+}
+
+model Folder {
+  id        String   @id @default(cuid())
+  userId    String   @map("user_id")
+  parentId  String?  @map("parent_id")
+  name      String   @db.VarChar(191)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  user           User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  parent         Folder?         @relation("FolderHierarchy", fields: [parentId], references: [id], onDelete: Cascade)
+  children       Folder[]        @relation("FolderHierarchy")
+  files          FileItem[]
+  uploadSessions UploadSession[]
+
+  @@index([userId, parentId])
+  @@map("folders")
+}
+
+model FileItem {
+  id                 String    @id @default(cuid())
+  userId             String    @map("user_id")
+  connectedAccountId String    @map("connected_account_id")
+  folderId           String?   @map("folder_id")
+  driveFileId        String    @map("drive_file_id") @db.VarChar(128)
+  name               String    @db.VarChar(255)
+  mimeType           String    @map("mime_type") @db.VarChar(191)
+  sizeBytes          BigInt    @default(0) @map("size_bytes")
+  webViewLink        String?   @map("web_view_link") @db.VarChar(1000)
+  thumbnailLink      String?   @map("thumbnail_link") @db.VarChar(1000)
+  driveModifiedAt    DateTime? @map("drive_modified_at")
+  isGoogleWorkspace  Boolean   @default(false) @map("is_google_workspace")
+  createdAt          DateTime  @default(now()) @map("created_at")
+  updatedAt          DateTime  @updatedAt @map("updated_at")
+
+  user             User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  connectedAccount ConnectedAccount @relation(fields: [connectedAccountId], references: [id], onDelete: Cascade)
+  folder           Folder?          @relation(fields: [folderId], references: [id], onDelete: SetNull)
+
+  @@unique([connectedAccountId, driveFileId])
+  @@index([userId, folderId])
+  @@index([userId, name])
+  @@map("files")
+}
+
+model UploadSession {
+  id                 String       @id @default(cuid())
+  userId             String       @map("user_id")
+  connectedAccountId String       @map("connected_account_id")
+  folderId           String?      @map("folder_id")
+  fileName           String       @map("file_name") @db.VarChar(255)
+  mimeType           String       @map("mime_type") @db.VarChar(191)
+  expectedSize       BigInt       @map("expected_size")
+  driveSessionUri    String       @map("drive_session_uri") @db.Text
+  status             UploadStatus @default(PENDING)
+  driveFileId        String?      @map("drive_file_id") @db.VarChar(128)
+  expiresAt          DateTime     @map("expires_at")
+  createdAt          DateTime     @default(now()) @map("created_at")
+  updatedAt          DateTime     @updatedAt @map("updated_at")
+
+  user             User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  connectedAccount ConnectedAccount @relation(fields: [connectedAccountId], references: [id], onDelete: Cascade)
+  folder           Folder?          @relation(fields: [folderId], references: [id], onDelete: SetNull)
+
+  @@index([userId, status])
+  @@index([expiresAt])
+  @@map("upload_sessions")
+}
