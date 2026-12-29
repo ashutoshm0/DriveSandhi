@@ -52,16 +52,18 @@ export function resetEnvCache(): void {
   cachedEnv = null;
 }
 
+export const GOOGLE_DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive';
 export const GOOGLE_DRIVE_SCOPES = [
   'openid',
   'email',
   'profile',
-  'https://www.googleapis.com/auth/drive',
+  GOOGLE_DRIVE_SCOPE,
 ];
 
 export const ACCESS_COOKIE_NAME = 'ds_access';
 export const REFRESH_COOKIE_NAME = 'ds_refresh';
 export const OAUTH_STATE_COOKIE_NAME = 'ds_oauth';
+export const SETUP_COOKIE_NAME = 'ds_setup';
 export const ACCESS_TOKEN_TTL_SECONDS = 15 * 60; // 15 minutes
 export const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 export const OAUTH_STATE_TTL_MS = 10 * 60 * 1000; // 10 minutes

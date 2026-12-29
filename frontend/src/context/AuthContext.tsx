@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
-import { api } from '../api/client';
+import { api, renewSessionIfDue } from '../api/client';
 import type { PublicAuthConfig, User } from '../lib/types';
 
 interface AuthContextValue {
@@ -47,6 +47,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       active = false;
     };
   }, [refreshConfig, refreshUser]);
+
+  // Download links and media previews cannot renew an expired sign-in themselves, so keep it fresh
+  const userId = user?.id;
+  useEffect(() => {
+    if (!userId) return;
+    renewSessionIfDue();
+    const timer = window.setInterval(renewSessionIfDue, 60_000);
+    window.addEventListener('focus', renewSessionIfDue);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', renewSessionIfDue);
+    };
+  }, [userId]);
 
   const logout = useCallback(async () => {
     try {

@@ -4,7 +4,7 @@ import { prisma } from '../lib/prisma.js';
 import { decryptSecret, encryptSecret } from '../lib/crypto.js';
 import { AppError, escapeDriveQueryString } from '../lib/errors.js';
 import { logger } from '../lib/logger.js';
-import { getEnv, GOOGLE_DRIVE_SCOPES } from '../config/env.js';
+import { getEnv, GOOGLE_DRIVE_SCOPE, GOOGLE_DRIVE_SCOPES } from '../config/env.js';
 import { getGoogleOAuthConfig } from './settings.service.js';
 
 export interface GoogleProfile {
@@ -90,6 +90,14 @@ export async function buildGoogleAuthUrl(state: string, codeChallenge: string): 
 export async function exchangeCodeForTokens(code: string, codeVerifier: string) {
   const client = await createOAuthClient();
   const { tokens } = await client.getToken({ code, codeVerifier });
+  // Google lets people untick Drive access on its consent screen
+  if (!tokens.scope?.split(' ').includes(GOOGLE_DRIVE_SCOPE)) {
+    throw new AppError(
+      403,
+      'Google Drive access was not allowed. Please try again and tick the Google Drive box.',
+      'DRIVE_ACCESS_NOT_GRANTED'
+    );
+  }
   client.setCredentials(tokens);
 
   const oauth2 = google.oauth2({ version: 'v2', auth: client });
@@ -250,7 +258,25 @@ export async function fetchDriveQuota(account: ConnectedAccount): Promise<DriveQ
   return { limit, used, free };
 }
 
-export async function ensureRootDriveFolder(account: ConnectedAccount): Promise<string> {
+export function isGoogleNotFound(err: unknown): boolean {
+  const { code, status } = (err ?? {}) as { code?: number; status?: number };
+  return (code ?? status) === 404;
+}
+
+// shortcut: shared within this process only, use a row lock when running more than one backend instance
+const rootFolderChecks = new Map<string, Promise<string>>();
+
+// Uploads starting together share one check, so they cannot each create a main folder
+export function ensureRootDriveFolder(account: ConnectedAccount): Promise<string> {
+  let check = rootFolderChecks.get(account.id);
+  if (!check) {
+    check = findOrCreateRootFolder(account).finally(() => rootFolderChecks.delete(account.id));
+    rootFolderChecks.set(account.id, check);
+  }
+  return check;
+}
+
+async function findOrCreateRootFolder(account: ConnectedAccount): Promise<string> {
   const { drive } = await getDriveClient(account);
   const folderName = getEnv().DRIVE_ROOT_FOLDER_NAME;
 
@@ -267,9 +293,25 @@ export async function ensureRootDriveFolder(account: ConnectedAccount): Promise<
       ) {
         return existing.data.id;
       }
-    } catch {
-      // Folder was deleted or inaccessible — recreate or locate by name
+    } catch (err) {
+      // Only a missing folder may be replaced: Sync drops every file that is not in the current one
+      if (!isGoogleNotFound(err)) {
+        throw new AppError(
+          502,
+          `Could not reach Google Drive for ${account.email}. Please try again.`,
+          'DRIVE_FOLDER_CHECK_FAILED'
+        );
+      }
     }
+  }
+
+  // Our copy of the account may be older than a folder that another upload just made
+  const latest = await prisma.connectedAccount.findUnique({
+    where: { id: account.id },
+    select: { driveFolderId: true },
+  });
+  if (latest?.driveFolderId && latest.driveFolderId !== account.driveFolderId) {
+    return latest.driveFolderId;
   }
 
   const escaped = escapeDriveQueryString(folderName);

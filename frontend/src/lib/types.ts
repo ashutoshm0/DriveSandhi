@@ -14,6 +14,7 @@ export interface PublicAuthConfig {
   recaptchaSiteKey: string;
   driveFolderName: string;
   setupRequired: boolean;
+  setupCodeRequired: boolean;
 }
 
 export interface AdminSettings {

@@ -1,4 +1,4 @@
-import { Readable } from 'node:stream';
+import { pipeline, Readable } from 'node:stream';
 import type { ReadableStream as NodeReadableStream } from 'node:stream/web';
 import { Router } from 'express';
 import { z } from 'zod';
@@ -8,6 +8,7 @@ import { requireAuth } from '../middleware/auth.js';
 import {
   deleteDriveFile,
   fetchDriveQuota,
+  isGoogleNotFound,
   renameDriveFile,
   streamDriveFileResponse,
 } from '../services/google-drive.service.js';
@@ -185,17 +186,8 @@ async function handleStream(
   }
 
   const nodeStream = Readable.fromWeb(streamResult.response.body as unknown as NodeReadableStream);
-  nodeStream.on('error', () => {
-    if (!res.headersSent) {
-      res.status(502).end();
-    } else {
-      res.end();
-    }
-  });
-  res.on('close', () => {
-    nodeStream.destroy();
-  });
-  nodeStream.pipe(res);
+  // If Google cuts the file short, pipeline drops the connection so the browser reports a failed download
+  pipeline(nodeStream, res, () => {});
 }
 
 fileRouter.get('/:id/preview', async (req, res) => {
@@ -297,8 +289,7 @@ fileRouter.delete('/:id', async (req, res) => {
     await deleteDriveFile(existing.connectedAccount, existing.driveFileId, permanent);
   } catch (err) {
     // If already missing in Google Drive, still clean up our MySQL index
-    const status = (err as { code?: number; status?: number })?.code ?? (err as { status?: number })?.status;
-    if (status !== 404) {
+    if (!isGoogleNotFound(err)) {
       throw err;
     }
   }

@@ -27,17 +27,40 @@ let refreshPromise: Promise<boolean> | null = null;
 
 async function attemptSessionRefresh(): Promise<boolean> {
   if (!refreshPromise) {
-    refreshPromise = fetch(`${API_BASE}/api/auth/refresh`, {
-      method: 'POST',
-      credentials: 'include',
-    })
-      .then((res) => res.ok)
+    refreshPromise = refreshInTurn()
       .catch(() => false)
       .finally(() => {
         refreshPromise = null;
       });
   }
   return refreshPromise;
+}
+
+const RENEWED_AT_KEY = 'ds_renewed_at';
+const RENEW_AFTER_MS = 10 * 60 * 1000; // Access expires after 15 minutes
+
+async function postRefresh(): Promise<boolean> {
+  const res = await fetch(`${API_BASE}/api/auth/refresh`, {
+    method: 'POST',
+    credentials: 'include',
+    keepalive: true, // Finish even if the page closes, or the new token would be lost
+  });
+  if (res.ok) localStorage.setItem(RENEWED_AT_KEY, String(Date.now()));
+  return res.ok;
+}
+
+// One tab at a time, because each renewal replaces the token the other tabs would send.
+// Browsers offer locks on https and localhost only.
+async function refreshInTurn(): Promise<boolean> {
+  if (!navigator.locks) return postRefresh();
+  return await navigator.locks.request('ds-refresh', postRefresh);
+}
+
+/** Shared by all tabs through localStorage, so only one of them renews */
+export function renewSessionIfDue(): void {
+  if (Date.now() - Number(localStorage.getItem(RENEWED_AT_KEY)) >= RENEW_AFTER_MS) {
+    void attemptSessionRefresh();
+  }
 }
 
 export async function apiRequest<T>(
@@ -61,8 +84,7 @@ export async function apiRequest<T>(
     allowRetry &&
     !path.startsWith('/api/auth/login') &&
     !path.startsWith('/api/auth/register') &&
-    !path.startsWith('/api/auth/refresh') &&
-    !path.startsWith('/api/settings')
+    !path.startsWith('/api/auth/refresh')
   ) {
     const refreshed = await attemptSessionRefresh();
     if (refreshed) {
@@ -97,6 +119,8 @@ export const api = {
   auth: {
     config: () => apiRequest<PublicAuthConfig>('/api/auth/config', {}, false),
     me: () => apiRequest<{ user: User }>('/api/auth/me'),
+    submitSetupCode: (code: string) =>
+      apiRequest<{ ok: boolean }>('/api/auth/setup-code', { method: 'POST', body: JSON.stringify({ code }) }, false),
     register: (body: { name: string; email: string; password: string; recaptchaToken?: string }) =>
       apiRequest<{ user: User }>('/api/auth/register', { method: 'POST', body: JSON.stringify(body) }),
     login: (body: { email: string; password: string; recaptchaToken?: string }) =>

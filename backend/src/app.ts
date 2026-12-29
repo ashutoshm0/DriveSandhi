@@ -17,7 +17,9 @@ export function createApp() {
   const env = getEnv();
   const app = express();
 
-  app.set('trust proxy', 1);
+  // Proxies in front of us: the built-in nginx, plus one more when the site is served over HTTPS.
+  // Too few and all visitors share one rate limit; too many and visitors can fake their address.
+  app.set('trust proxy', env.APP_ORIGIN.startsWith('https://') ? 2 : 1);
 
   const allowedOrigins = new Set([
     new URL(env.APP_ORIGIN).origin,

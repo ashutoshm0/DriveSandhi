@@ -108,7 +108,8 @@ export function pickBestAccountForUpload(
   accounts: ConnectedAccount[],
   sizeBytes: bigint
 ): ConnectedAccount | null {
-  const active = accounts.filter((a) => a.syncStatus === 'ACTIVE');
+  // Without a quota reading, a missing storage limit does not mean unlimited
+  const active = accounts.filter((a) => a.syncStatus === 'ACTIVE' && a.quotaSyncedAt);
   if (active.length === 0) return null;
 
   // Prefer unlimited accounts first (most headroom), otherwise highest free space >= sizeBytes

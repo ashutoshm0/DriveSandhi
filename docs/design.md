@@ -15,7 +15,7 @@ DriveSandhi lets anyone connect multiple Google Drive accounts and manage them a
   - Register/login with email & password (Node `crypto.scrypt` with per-user salt and `timingSafeEqual`).
   - Sign in with Google (OAuth 2.0 + PKCE + single-use DB `state`). Signing in with Google automatically connects that Google account as the user's first Drive.
   - Short-lived JWT access token + rotating opaque refresh token hashed in MySQL, delivered strictly via `HttpOnly`, `SameSite=Lax` cookies (`Secure` in production HTTPS).
-  - First user registered becomes `ADMIN` (able to manage encrypted Google OAuth and optional reCAPTCHA settings). All data queries are scoped strictly by `userId`.
+  - First user registered becomes `ADMIN` and must enter the setup code printed in the server log (able to manage encrypted Google OAuth and optional reCAPTCHA settings). All data queries are scoped strictly by `userId`.
 - **Dashboard & Quota Tracker**
   - Unified storage bar showing Total Storage, Used Space, Free Space, and per-account share across all connected Google Drives.
   - Ability to connect additional Google Drive accounts and disconnect or reconnect existing ones.

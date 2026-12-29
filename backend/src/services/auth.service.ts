@@ -10,6 +10,7 @@ import {
   verifyPassword,
 } from '../lib/crypto.js';
 import { AppError, sanitizeReturnTo } from '../lib/errors.js';
+import { assertSetupCode } from '../lib/setupCode.js';
 import { signAccessToken } from '../lib/tokens.js';
 import {
   ACCOUNT_COLORS_COUNT,
@@ -81,12 +82,9 @@ export async function rotateRefreshToken(rawRefreshToken: string, userAgent?: st
     throw new AppError(401, 'Your session has expired. Please sign in again.', 'SESSION_INVALID');
   }
 
-  // Revoke old token atomically so replay fails
-  const revoked = await prisma.session.updateMany({
-    where: { id: session.id, revokedAt: null },
-    data: { revokedAt: new Date() },
-  });
-  if (revoked.count === 0) {
+  // Remove the old token atomically so replay fails, and so renewals do not pile up rows
+  const removed = await prisma.session.deleteMany({ where: { id: session.id, revokedAt: null } });
+  if (removed.count === 0) {
     throw new AppError(401, 'Your session has expired. Please sign in again.', 'SESSION_REUSED');
   }
 
@@ -107,6 +105,7 @@ export async function registerUser(input: {
   email: string;
   password: string;
   name: string;
+  setupCode?: string;
 }): Promise<User> {
   const email = input.email.trim().toLowerCase();
   const existing = await prisma.user.findUnique({ where: { email } });
@@ -114,8 +113,9 @@ export async function registerUser(input: {
     throw new AppError(409, 'An account with this email already exists.', 'EMAIL_IN_USE');
   }
 
-  const passwordHash = await hashPassword(input.password);
   const userCount = await prisma.user.count();
+  if (userCount === 0) assertSetupCode(input.setupCode);
+  const passwordHash = await hashPassword(input.password);
 
   return prisma.user.create({
     data: {
@@ -234,6 +234,13 @@ async function upsertConnectedDriveAccount(params: {
       email: account.email,
       error: err instanceof Error ? err.message : String(err),
     });
+    await prisma.connectedAccount.update({
+      where: { id: account.id },
+      data: {
+        syncStatus: 'ERROR',
+        syncError: 'Could not read this Drive yet. Press Sync to try again.',
+      },
+    });
   }
 
   return account;
@@ -243,6 +250,7 @@ export async function handleGoogleOAuthCallback(params: {
   code: string;
   state: string;
   sessionUserId?: string;
+  setupCode?: string;
 }): Promise<{
   mode: 'LOGIN' | 'CONNECT';
   user: User;
@@ -317,6 +325,7 @@ export async function handleGoogleOAuthCallback(params: {
       );
     }
     const userCount = await prisma.user.count();
+    if (userCount === 0) assertSetupCode(params.setupCode);
     user = await prisma.user.create({
       data: {
         email: profile.email,
