@@ -7,6 +7,7 @@ import {
   OAUTH_STATE_TTL_MS,
   REFRESH_COOKIE_NAME,
   REFRESH_TOKEN_TTL_MS,
+  SETUP_COOKIE_NAME,
   getEnv,
 } from '../config/env.js';
 
@@ -78,6 +79,14 @@ export function setOAuthStateCookie(res: Response, state: string): void {
 
 export function clearOAuthStateCookie(res: Response): void {
   res.clearCookie(OAUTH_STATE_COOKIE_NAME, { ...baseCookieOptions(), path: '/api/auth/google' });
+}
+
+export function setSetupCookie(res: Response, code: string): void {
+  res.cookie(SETUP_COOKIE_NAME, code, {
+    ...baseCookieOptions(),
+    maxAge: 24 * 60 * 60 * 1000,
+    path: '/api',
+  });
 }
 
 export function clearAuthCookies(res: Response): void {

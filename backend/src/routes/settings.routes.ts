@@ -1,7 +1,9 @@
-import { Router } from 'express';
+import { Router, type Request } from 'express';
 import { z } from 'zod';
+import { SETUP_COOKIE_NAME } from '../config/env.js';
 import { prisma } from '../lib/prisma.js';
 import { AppError } from '../lib/errors.js';
+import { assertSetupCode } from '../lib/setupCode.js';
 import { optionalAuth } from '../middleware/auth.js';
 import { getAdminSettingsView, saveSystemSettings } from '../services/settings.service.js';
 
@@ -17,28 +19,29 @@ const updateSettingsSchema = z.object({
   recaptchaSecretKey: z.string().trim().max(255).optional(),
 });
 
-// Before any user exists, allow initial first-run setup; once a user exists, require ADMIN
-async function assertCanManageSettings(userId: string | undefined, role: 'USER' | 'ADMIN' | undefined) {
+// Before any user exists, require the setup code from the server log; once a user exists, require ADMIN
+async function assertCanManageSettings(req: Request) {
   const userCount = await prisma.user.count();
   if (userCount === 0) {
+    assertSetupCode(req.cookies?.[SETUP_COOKIE_NAME]);
     return;
   }
-  if (!userId) {
+  if (!req.user) {
     throw new AppError(401, 'Please sign in as an admin to change settings.', 'UNAUTHORIZED');
   }
-  if (role !== 'ADMIN') {
+  if (req.user.role !== 'ADMIN') {
     throw new AppError(403, 'Only the workspace admin can change OAuth and reCAPTCHA settings.', 'FORBIDDEN');
   }
 }
 
 settingsRouter.get('/', optionalAuth, async (req, res) => {
-  await assertCanManageSettings(req.user?.id, req.user?.role);
+  await assertCanManageSettings(req);
   const view = await getAdminSettingsView();
   res.json(view);
 });
 
 settingsRouter.put('/', optionalAuth, async (req, res) => {
-  await assertCanManageSettings(req.user?.id, req.user?.role);
+  await assertCanManageSettings(req);
   const parsed = updateSettingsSchema.parse(req.body);
 
   if (parsed.recaptchaEnabled) {

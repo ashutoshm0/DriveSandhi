@@ -135,12 +135,13 @@ cp .env.example .env
 docker compose up --build -d
 ```
 
-Open **http://localhost:8080**.
+Open **http://localhost:8080** and enter the setup code from `docker compose logs backend`. The first account you create becomes the admin.
 
 ### Local Dev
 
 ```bash
 cp .env.example .env
+# Set DATABASE_URL, JWT_SECRET and ENCRYPTION_KEY in .env before copying it
 cp .env backend/.env
 npm run install:all
 npm run db:generate
@@ -149,7 +150,7 @@ npm run db:migrate
 # Terminal 2: npm run dev:frontend
 ```
 
-Open **http://localhost:5173**.
+Open **http://localhost:5173** and enter the setup code shown in Terminal 1.
 
 ## Project Layout
 

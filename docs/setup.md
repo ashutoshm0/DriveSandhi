@@ -54,7 +54,13 @@ docker compose up --build -d
 
 The backend container automatically runs `prisma migrate deploy` once MySQL is healthy. Open **http://localhost:8080**.
 
-> **Production HTTPS:** Put a reverse proxy (Caddy, Nginx, Traefik, or Cloudflare Tunnel) in front of the app with HTTPS, update `APP_ORIGIN`, `FRONTEND_URL`, and `GOOGLE_REDIRECT_URI` to your `https://` domain. Cookies become HTTPS-only automatically when `APP_ORIGIN` is `https://`.
+A new site asks for a **setup code** before anyone can change settings or create the first account, which becomes the admin. Find it in the server log:
+
+```bash
+docker compose logs backend
+```
+
+> **Production HTTPS:** Put a reverse proxy (Caddy, Nginx, Traefik, or Cloudflare Tunnel) in front of the app with HTTPS, update `APP_ORIGIN`, `FRONTEND_URL`, and `GOOGLE_REDIRECT_URI` to your `https://` domain. Cookies become HTTPS-only automatically when `APP_ORIGIN` is `https://`. Request limits then expect exactly one proxy in front of the app, so point it at port `8080`.
 
 ## 3. Option B — Local Development
 
@@ -81,7 +87,7 @@ npm run dev:backend
 npm run dev:frontend
 ```
 
-Open **http://localhost:5173**. Vite proxies `/api` requests cleanly to port `4000`.
+Open **http://localhost:5173** and enter the setup code shown in Terminal 1. Vite proxies `/api` requests cleanly to port `4000`.
 
 ## 4. Optional Google reCAPTCHA v2
 

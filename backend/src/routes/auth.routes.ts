@@ -1,14 +1,21 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { getEnv, OAUTH_STATE_COOKIE_NAME, REFRESH_COOKIE_NAME } from '../config/env.js';
+import {
+  getEnv,
+  OAUTH_STATE_COOKIE_NAME,
+  REFRESH_COOKIE_NAME,
+  SETUP_COOKIE_NAME,
+} from '../config/env.js';
 import { AppError } from '../lib/errors.js';
 import { prisma } from '../lib/prisma.js';
 import { verifyRecaptchaToken } from '../lib/recaptcha.js';
+import { assertSetupCode, isSetupCode } from '../lib/setupCode.js';
 import {
   clearAuthCookies,
   clearOAuthStateCookie,
   setAuthCookies,
   setOAuthStateCookie,
+  setSetupCookie,
 } from '../lib/tokens.js';
 import { optionalAuth, requireAuth } from '../middleware/auth.js';
 import { authRateLimiter } from '../middleware/rateLimit.js';
@@ -39,9 +46,21 @@ const loginSchema = z.object({
   recaptchaToken: z.string().optional(),
 });
 
-authRouter.get('/config', async (_req, res) => {
-  const config = await getPublicAuthConfig();
-  res.json(config);
+const setupCodeSchema = z.object({ code: z.string().trim().max(64) });
+
+authRouter.get('/config', async (req, res) => {
+  const [config, userCount] = await Promise.all([getPublicAuthConfig(), prisma.user.count()]);
+  res.json({
+    ...config,
+    setupCodeRequired: userCount === 0 && !isSetupCode(req.cookies?.[SETUP_COOKIE_NAME]),
+  });
+});
+
+authRouter.post('/setup-code', authRateLimiter, (req, res) => {
+  const { code } = setupCodeSchema.parse(req.body);
+  assertSetupCode(code);
+  setSetupCookie(res, code);
+  res.json({ ok: true });
 });
 
 authRouter.post('/register', authRateLimiter, async (req, res) => {
@@ -55,6 +74,7 @@ authRouter.post('/register', authRateLimiter, async (req, res) => {
     name: parsed.name,
     email: parsed.email,
     password: parsed.password,
+    setupCode: req.cookies?.[SETUP_COOKIE_NAME],
   });
   const tokens = await createSessionTokens(user, req.headers['user-agent']);
   setAuthCookies(res, tokens.accessToken, tokens.refreshToken);
@@ -76,21 +96,17 @@ authRouter.post('/login', authRateLimiter, async (req, res) => {
   res.json({ user: serializeUser(user) });
 });
 
-authRouter.post('/refresh', authRateLimiter, async (req, res) => {
+authRouter.post('/refresh', async (req, res) => {
   const rawToken = req.cookies?.[REFRESH_COOKIE_NAME];
   if (typeof rawToken !== 'string' || rawToken.length === 0) {
     clearAuthCookies(res);
     throw new AppError(401, 'Please sign in to continue.', 'NO_REFRESH_TOKEN');
   }
 
-  try {
-    const rotated = await rotateRefreshToken(rawToken, req.headers['user-agent']);
-    setAuthCookies(res, rotated.accessToken, rotated.refreshToken);
-    res.json({ user: serializeUser(rotated.user) });
-  } catch (err) {
-    clearAuthCookies(res);
-    throw err;
-  }
+  // On failure, keep the cookies: another tab may have just replaced them with working ones
+  const rotated = await rotateRefreshToken(rawToken, req.headers['user-agent']);
+  setAuthCookies(res, rotated.accessToken, rotated.refreshToken);
+  res.json({ user: serializeUser(rotated.user) });
 });
 
 authRouter.post('/logout', async (req, res) => {
@@ -157,6 +173,7 @@ authRouter.get('/google/callback', optionalAuth, async (req, res) => {
       code,
       state,
       sessionUserId: req.user?.id,
+      setupCode: req.cookies?.[SETUP_COOKIE_NAME],
     });
 
     if (result.mode === 'LOGIN') {

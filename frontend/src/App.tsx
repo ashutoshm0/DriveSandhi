@@ -22,6 +22,7 @@ import { AuthPage } from './pages/AuthPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { AccountsPage } from './pages/AccountsPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { SetupCodePage } from './pages/SetupCodePage';
 
 type RouteView = 'files' | 'accounts' | 'settings' | 'setup';
 
@@ -160,6 +161,7 @@ export function App() {
   }
 
   if (!user) {
+    if (authConfig?.setupCodeRequired) return <SetupCodePage />;
     if (route === 'setup') {
       return (
         <div className="min-h-screen bg-[#f6f8f7]">
