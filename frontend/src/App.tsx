@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { api } from './api/client';
 import { useAuth } from './context/AuthContext';
-import { useUploads } from './context/UploadContext';
+import { UploadProvider, useUploads } from './context/UploadContext';
 import { useToast } from './context/ToastContext';
 import { formatBytes, getAccountColor } from './lib/format';
 import type { StorageSummary } from './lib/types';
@@ -35,8 +35,30 @@ function readInitialRoute(): RouteView {
 }
 
 export function App() {
-  const { user, authConfig, loading, logout } = useAuth();
-  const { enqueueFiles, completionVersion } = useUploads();
+  const { user, loading } = useAuth();
+
+  if (loading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#f6f8f7]">
+        <div className="flex flex-col items-center gap-3">
+          <BrandLogo />
+          <p className="text-xs text-[#5c6f6c]">Opening your storage...</p>
+        </div>
+      </div>
+    );
+  }
+
+  // The key starts everything fresh for each user, so nothing carries over to the next person on this computer
+  return (
+    <UploadProvider key={user?.id}>
+      <Workspace />
+    </UploadProvider>
+  );
+}
+
+function Workspace() {
+  const { user, authConfig, logout } = useAuth();
+  const { enqueueFiles, cancelAll, completionVersion } = useUploads();
   const { pushToast } = useToast();
 
   const [route, setRoute] = useState<RouteView>(readInitialRoute);
@@ -47,7 +69,7 @@ export function App() {
   const [syncing, setSyncing] = useState(false);
   const [refreshSignal, setRefreshSignal] = useState(0);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
+  const [authError] = useState(() => new URLSearchParams(window.location.search).get('authError'));
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -75,24 +97,17 @@ export function App() {
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    const err = params.get('authError');
     const connected = params.get('connected');
-    if (err) {
-      setAuthError(err);
+    if (params.has('authError')) {
+      // AuthPage shows this when signed out; signed-in users (failed Drive connect) need a toast
+      if (user && authError) pushToast(authError, 'error');
       window.history.replaceState({}, '', window.location.pathname);
     }
     if (connected === '1') {
       pushToast('Google Drive connected successfully.', 'success');
       window.history.replaceState({}, '', window.location.pathname);
     }
-  }, [pushToast]);
-
-  // AuthPage shows this when signed out; signed-in users (failed Drive connect) need a toast
-  useEffect(() => {
-    if (loading || !authError) return;
-    if (user) pushToast(authError, 'error');
-    setAuthError(null);
-  }, [authError, loading, pushToast, user]);
+  }, [authError, pushToast, user]);
 
   // Debounce search
   useEffect(() => {
@@ -148,17 +163,6 @@ export function App() {
       setSyncing(false);
     }
   }, [pushToast, syncing]);
-
-  if (loading) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-[#f6f8f7]">
-        <div className="flex flex-col items-center gap-3">
-          <BrandLogo />
-          <p className="text-xs text-[#5c6f6c]">Opening your storage...</p>
-        </div>
-      </div>
-    );
-  }
 
   if (!user) {
     if (authConfig?.setupCodeRequired) return <SetupCodePage />;
@@ -275,7 +279,10 @@ export function App() {
           </div>
           <button
             type="button"
-            onClick={() => void logout()}
+            onClick={() => {
+              cancelAll(); // While still signed in, so the server can release the reserved space
+              void logout();
+            }}
             title="Sign out"
             aria-label="Sign out"
             className="shrink-0 rounded-lg p-2 text-[#5c6f6c] transition hover:bg-[#eef2f0] hover:text-[#16211f]"

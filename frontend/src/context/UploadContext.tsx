@@ -59,6 +59,7 @@ interface UploadContextValue {
   cancelTask: (taskId: string) => void;
   retryTask: (taskId: string) => void;
   clearCompleted: () => void;
+  cancelAll: () => void;
   completionVersion: number;
 }
 
@@ -270,6 +271,12 @@ export function UploadProvider({ children }: { children: ReactNode }) {
     });
   }, [dropSession, tasks]);
 
+  const cancelAll = useCallback(() => {
+    queueRef.current = [];
+    controllersRef.current.forEach((controller) => controller.abort());
+    for (const taskId of [...sessionsRef.current.keys()]) void dropSession(taskId);
+  }, [dropSession]);
+
   return (
     <UploadContext.Provider
       value={{
@@ -282,6 +289,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
         cancelTask,
         retryTask,
         clearCompleted,
+        cancelAll,
         completionVersion,
       }}
     >

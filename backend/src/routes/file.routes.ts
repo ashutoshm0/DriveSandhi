@@ -16,6 +16,8 @@ import {
 export const fileRouter = Router();
 fileRouter.use(requireAuth);
 
+const FILES_PAGE_SIZE = 200;
+
 const SAFE_INLINE_PREVIEW_PREFIXES = ['image/', 'video/', 'audio/'];
 const SAFE_INLINE_PREVIEW_EXACT = new Set([
   'application/pdf',
@@ -62,8 +64,9 @@ fileRouter.get('/', async (req, res) => {
   const folderId = folderIdRaw && folderIdRaw !== 'root' ? folderIdRaw : null;
   const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
   const accountId = typeof req.query.accountId === 'string' ? req.query.accountId.trim() : '';
-  const sort = typeof req.query.sort === 'string' ? req.query.sort : 'updatedAt';
+  const sort = typeof req.query.sort === 'string' ? req.query.sort : 'modified';
   const order = req.query.order === 'asc' ? 'asc' : 'desc';
+  const limit = z.coerce.number().int().min(1).max(100_000).catch(FILES_PAGE_SIZE).parse(req.query.limit);
 
   if (folderId) {
     const owned = await prisma.folder.findFirst({
@@ -80,9 +83,9 @@ fileRouter.get('/', async (req, res) => {
       ? { name: order as 'asc' | 'desc' }
       : sort === 'size'
         ? { sizeBytes: order as 'asc' | 'desc' }
-        : { updatedAt: order as 'asc' | 'desc' };
+        : { driveModifiedAt: order as 'asc' | 'desc' };
 
-  const [folders, files, breadcrumbs] = await Promise.all([
+  const [folders, foundFiles, breadcrumbs] = await Promise.all([
     search
       ? prisma.folder.findMany({
           where: { userId, name: { contains: search } },
@@ -103,14 +106,18 @@ fileRouter.get('/', async (req, res) => {
           select: { id: true, email: true, displayName: true, colorIndex: true },
         },
       },
-      orderBy: fileOrderBy,
+      // id settles ties, so files cannot jump between pages
+      orderBy: [fileOrderBy, { id: 'asc' }],
+      take: limit + 1,
     }),
     buildBreadcrumbs(userId, folderId),
   ]);
+  const files = foundFiles.slice(0, limit);
 
   res.json({
     folderId,
     breadcrumbs,
+    hasMore: foundFiles.length > limit,
     folders: folders.map((f) => ({
       id: f.id,
       name: f.name,

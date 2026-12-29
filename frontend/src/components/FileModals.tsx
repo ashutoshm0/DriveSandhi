@@ -223,12 +223,16 @@ export function ConfirmDeleteModal({
   onConfirm: () => Promise<void>;
 }) {
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const handleConfirm = async () => {
     setBusy(true);
+    setError(null);
     try {
       await onConfirm();
       onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Something went wrong.');
     } finally {
       setBusy(false);
     }
@@ -237,6 +241,11 @@ export function ConfirmDeleteModal({
   return (
     <ModalShell title={title} onClose={onClose}>
       <p className="text-sm leading-relaxed text-[#5c6f6c]">{description}</p>
+      {error && (
+        <p role="alert" className="mt-3 text-sm font-medium text-[#a13039]">
+          {error}
+        </p>
+      )}
       <div className="mt-5 flex justify-end gap-2">
         <button
           type="button"
