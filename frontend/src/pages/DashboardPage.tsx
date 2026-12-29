@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type DragEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type DragEvent } from 'react';
 import {
   ChevronRight,
   Download,
@@ -33,6 +33,26 @@ interface DashboardPageProps {
   refreshSignal: number;
 }
 
+const PAGE_SIZE = 200;
+
+interface Listing {
+  view: string;
+  folders: FolderItem[];
+  files: FileItem[];
+  breadcrumbs: BreadcrumbItem[];
+  hasMore: boolean;
+  failed: boolean;
+}
+
+const EMPTY_LISTING: Listing = {
+  view: '',
+  folders: [],
+  files: [],
+  breadcrumbs: [],
+  hasMore: false,
+  failed: false,
+};
+
 function collectDescendantIds(folders: FolderItem[], rootId: string): string[] {
   const excluded = [rootId];
   const queue = [rootId];
@@ -61,15 +81,14 @@ export function DashboardPage({
   const { enqueueFiles, completionVersion } = useUploads();
   const { pushToast } = useToast();
 
-  const [folders, setFolders] = useState<FolderItem[]>([]);
+  const [listing, setListing] = useState(EMPTY_LISTING);
+  const { folders, files, breadcrumbs } = listing;
   const [allFolders, setAllFolders] = useState<FolderItem[]>([]);
-  const [files, setFiles] = useState<FileItem[]>([]);
-  const [breadcrumbs, setBreadcrumbs] = useState<BreadcrumbItem[]>([]);
   const [accountFilter, setAccountFilter] = useState('');
-  const [sort, setSort] = useState<'updatedAt' | 'name' | 'size'>('updatedAt');
+  const [sort, setSort] = useState<'modified' | 'name' | 'size'>('modified');
   const [order, setOrder] = useState<'asc' | 'desc'>('desc');
   const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
-  const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [dragOver, setDragOver] = useState(false);
 
   const [previewFile, setPreviewFile] = useState<FileItem | null>(null);
@@ -78,33 +97,55 @@ export function DashboardPage({
   const [moveTarget, setMoveTarget] = useState<{ kind: 'file' | 'folder'; item: FileItem | FolderItem } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<{ kind: 'file' | 'folder'; item: FileItem | FolderItem } | null>(null);
 
-  const loadFiles = useCallback(async () => {
-    setLoading(true);
+  const params = {
+    folderId: searchQuery ? null : currentFolderId,
+    search: searchQuery || undefined,
+    accountId: accountFilter || undefined,
+    sort,
+    order,
+  };
+  // Names what the user asked to see. Files loaded for anything else are never shown.
+  const view = JSON.stringify(params);
+  const loading = listing.view !== view;
+  const currentRef = useRef({ params, view });
+  currentRef.current = { params, view };
+  const wantedRef = useRef({ view: '', limit: PAGE_SIZE });
+  const latestRequestRef = useRef(0);
+
+  // shortcut: "Load more" fetches the longer list again, switch to real pages if people scroll past thousands of files
+  const loadFiles = useCallback(async (limit?: number) => {
+    const { params, view } = currentRef.current;
+    if (limit || wantedRef.current.view !== view) wantedRef.current = { view, limit: limit ?? PAGE_SIZE };
+    latestRequestRef.current += 1;
+    const request = latestRequestRef.current;
+    const isLatest = () => request === latestRequestRef.current;
     try {
-      const [listing, folderTree] = await Promise.all([
-        api.files.list({
-          folderId: searchQuery ? null : currentFolderId,
-          search: searchQuery || undefined,
-          accountId: accountFilter || undefined,
-          sort,
-          order,
-        }),
+      const [result, folderTree] = await Promise.all([
+        api.files.list({ ...params, limit: wantedRef.current.limit }),
         api.folders.list(),
       ]);
-      setFolders(listing.folders);
-      setFiles(listing.files);
-      setBreadcrumbs(listing.breadcrumbs);
+      if (!isLatest()) return;
+      setListing({
+        view,
+        folders: result.folders,
+        files: result.files,
+        breadcrumbs: result.breadcrumbs,
+        hasMore: result.hasMore,
+        failed: false,
+      });
       setAllFolders(folderTree.folders);
     } catch (err) {
+      if (!isLatest()) return;
+      setListing((prev) => (prev.view === view ? prev : { ...EMPTY_LISTING, view, failed: true }));
       pushToast(err instanceof Error ? err.message : 'Could not load files.', 'error');
     } finally {
-      setLoading(false);
+      if (isLatest()) setLoadingMore(false);
     }
-  }, [accountFilter, currentFolderId, order, pushToast, searchQuery, sort]);
+  }, [pushToast]);
 
   useEffect(() => {
     void loadFiles();
-  }, [loadFiles, completionVersion, refreshSignal]);
+  }, [loadFiles, view, completionVersion, refreshSignal]);
 
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -171,13 +212,13 @@ export function DashboardPage({
             aria-label="Sort files"
             value={`${sort}:${order}`}
             onChange={(e) => {
-              const [s, o] = e.target.value.split(':') as ['updatedAt' | 'name' | 'size', 'asc' | 'desc'];
+              const [s, o] = e.target.value.split(':') as ['modified' | 'name' | 'size', 'asc' | 'desc'];
               setSort(s);
               setOrder(o);
             }}
             className="rounded-xl border border-[#dde4e1] bg-white px-3 py-2 text-xs font-medium text-[#3f504d] outline-none focus:border-[#0e6f64]"
           >
-            <option value="updatedAt:desc">Newest first</option>
+            <option value="modified:desc">Newest first</option>
             <option value="name:asc">Name (A–Z)</option>
             <option value="name:desc">Name (Z–A)</option>
             <option value="size:desc">Largest first</option>
@@ -254,7 +295,20 @@ export function DashboardPage({
           </div>
         )}
 
-        {isEmpty && (
+        {isEmpty && listing.failed && (
+          <div className="flex min-h-[340px] flex-col items-center justify-center px-6 py-12 text-center">
+            <h2 className="text-base font-semibold text-[#16211f]">Could not load your files</h2>
+            <button
+              type="button"
+              onClick={() => void loadFiles()}
+              className="mt-5 rounded-xl border border-[#dde4e1] bg-white px-4 py-2.5 text-sm font-semibold text-[#16211f] transition hover:bg-[#eef2f0]"
+            >
+              Try again
+            </button>
+          </div>
+        )}
+
+        {isEmpty && !listing.failed && (
           <div className="flex min-h-[340px] flex-col items-center justify-center px-6 py-12 text-center">
             <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#e6f3f1] text-[#0e6f64]">
               <Upload className="h-6 w-6" />
@@ -556,6 +610,23 @@ export function DashboardPage({
                 </div>
               </div>
             ))}
+          </div>
+        )}
+
+        {!loading && listing.hasMore && (
+          <div className="flex flex-col items-center gap-2 border-t border-[#eef2f0] px-5 py-4 text-xs text-[#5c6f6c]">
+            <p>Showing the first {files.length} files. Use search to find a specific one.</p>
+            <button
+              type="button"
+              disabled={loadingMore}
+              onClick={() => {
+                setLoadingMore(true);
+                void loadFiles(files.length + PAGE_SIZE);
+              }}
+              className="rounded-xl border border-[#dde4e1] bg-white px-4 py-2 font-semibold text-[#16211f] transition hover:bg-[#eef2f0] disabled:opacity-60"
+            >
+              {loadingMore ? 'Loading...' : 'Load more files'}
+            </button>
           </div>
         )}
       </div>

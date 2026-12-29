@@ -1,8 +1,17 @@
 import type { Request, Response, NextFunction } from 'express';
 import { ZodError } from 'zod';
+import { Common } from 'googleapis';
 import { Prisma } from '@prisma/client';
 import { AppError } from '../lib/errors.js';
 import { logger } from '../lib/logger.js';
+
+// Not 401 for the first one: the app would take that as its own sign-in having expired
+const GOOGLE_ERRORS: Record<number, [status: number, message: string]> = {
+  401: [403, 'Google no longer accepts our access to this Drive. Please reconnect it under Connected Drives.'],
+  403: [403, 'Google Drive did not allow this. Check your access to the file, or try again in a minute.'],
+  404: [404, 'This is no longer in Google Drive. Press Sync to update your list.'],
+  429: [429, 'Google Drive is busy. Please try again in a minute.'],
+};
 
 export function errorHandler(
   err: unknown,
@@ -41,6 +50,16 @@ export function errorHandler(
       res.status(404).json({ error: 'The requested item was not found.', code: 'NOT_FOUND' });
       return;
     }
+  }
+
+  if (err instanceof Common.GaxiosError) {
+    const [status, message] = GOOGLE_ERRORS[err.status ?? 0] ?? [
+      502,
+      'Google Drive is not responding. Please try again.',
+    ];
+    logger.warn('Google Drive request failed', { path: req.path, status: err.status, error: err.message });
+    res.status(status).json({ error: message, code: 'GOOGLE_DRIVE_ERROR' });
+    return;
   }
 
   logger.error('Unhandled request error', {

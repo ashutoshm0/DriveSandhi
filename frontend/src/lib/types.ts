@@ -96,6 +96,7 @@ export interface FileListResponse {
   breadcrumbs: BreadcrumbItem[];
   folders: FolderItem[];
   files: FileItem[];
+  hasMore: boolean;
 }
 
 export interface SyncSummary {

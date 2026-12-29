@@ -174,7 +174,7 @@ DriveSandhi/
 | `npm run dev:backend` | Run Express API in watch mode (`:4000`) |
 | `npm run dev:frontend` | Run Vite React app (`:5173`) |
 | `npm run build` | Type-check and build both backend and frontend |
-| `npm run test` | Run backend Vitest test suite. Set `TEST_DATABASE_URL` to an empty, migrated MySQL database to include the database tests |
+| `npm run test` | Run the backend and frontend Vitest suites. Set `TEST_DATABASE_URL` to an empty, migrated MySQL database to include the database tests |
 | `npm run db:migrate` | Run Prisma migrations in dev |
 | `npm run db:deploy` | Apply committed Prisma migrations |
 

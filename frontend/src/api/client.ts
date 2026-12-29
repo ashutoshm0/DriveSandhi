@@ -184,13 +184,21 @@ export const api = {
     remove: (id: string) => apiRequest<{ ok: boolean }>(`/api/folders/${id}`, { method: 'DELETE' }),
   },
   files: {
-    list: (params: { folderId?: string | null; search?: string; accountId?: string; sort?: string; order?: string }) => {
+    list: (params: {
+      folderId?: string | null;
+      search?: string;
+      accountId?: string;
+      sort?: string;
+      order?: string;
+      limit?: number;
+    }) => {
       const qs = new URLSearchParams();
       if (params.folderId) qs.set('folderId', params.folderId);
       if (params.search) qs.set('search', params.search);
       if (params.accountId) qs.set('accountId', params.accountId);
       if (params.sort) qs.set('sort', params.sort);
       if (params.order) qs.set('order', params.order);
+      if (params.limit) qs.set('limit', String(params.limit));
       return apiRequest<FileListResponse>(`/api/files?${qs.toString()}`);
     },
     update: (id: string, body: { name?: string; folderId?: string | null }) =>
