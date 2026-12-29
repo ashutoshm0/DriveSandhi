@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma.js';
-import { getEnv, UPLOAD_CHUNK_SIZE_BYTES, UPLOAD_SESSION_TTL_MS } from '../config/env.js';
+import { getEnv, UPLOAD_CHUNK_SIZE_BYTES } from '../config/env.js';
 import { AppError, bigIntToSafeNumber, sanitizeFileName } from '../lib/errors.js';
 import { requireAuth } from '../middleware/auth.js';
 import { uploadInitRateLimiter } from '../middleware/rateLimit.js';
@@ -11,7 +11,7 @@ import {
   fetchDriveQuota,
   initiateResumableUpload,
 } from '../services/google-drive.service.js';
-import { selectAccountForUpload } from '../services/quota.service.js';
+import { reserveUpload } from '../services/quota.service.js';
 
 export const uploadRouter = Router();
 uploadRouter.use(requireAuth);
@@ -44,34 +44,32 @@ uploadRouter.post('/init', uploadInitRateLimiter, async (req, res) => {
     }
   }
 
-  const chosenAccount = await selectAccountForUpload(userId, sizeBigInt);
-  const driveFolderId = await ensureRootDriveFolder(chosenAccount);
+  const { account: chosenAccount, session } = await reserveUpload(userId, {
+    folderId: parsed.folderId ?? null,
+    fileName: safeName,
+    mimeType,
+    sizeBytes: sizeBigInt,
+  });
 
   const origin =
     (typeof req.headers.origin === 'string' && req.headers.origin) || getEnv().APP_ORIGIN;
 
-  const sessionUri = await initiateResumableUpload({
-    account: chosenAccount,
-    driveFolderId,
-    fileName: safeName,
-    mimeType,
-    sizeBytes: sizeBigInt,
-    origin,
-  });
-
-  const session = await prisma.uploadSession.create({
-    data: {
-      userId,
-      connectedAccountId: chosenAccount.id,
-      folderId: parsed.folderId ?? null,
+  let sessionUri: string;
+  try {
+    sessionUri = await initiateResumableUpload({
+      account: chosenAccount,
+      driveFolderId: await ensureRootDriveFolder(chosenAccount),
       fileName: safeName,
       mimeType,
-      expectedSize: sizeBigInt,
-      driveSessionUri: sessionUri,
-      status: 'PENDING',
-      expiresAt: new Date(Date.now() + UPLOAD_SESSION_TTL_MS),
-    },
-  });
+      sizeBytes: sizeBigInt,
+      origin,
+    });
+    await prisma.uploadSession.update({ where: { id: session.id }, data: { driveSessionUri: sessionUri } });
+  } catch (err) {
+    // Release the reserved space
+    await prisma.uploadSession.update({ where: { id: session.id }, data: { status: 'CANCELED' } });
+    throw err;
+  }
 
   res.status(201).json({
     uploadId: session.id,
@@ -148,6 +146,9 @@ uploadRouter.post('/:uploadId/complete', async (req, res) => {
   }
 
   const savedFile = await prisma.$transaction(async (tx) => {
+    // Same lock as reserveUpload: files finishing together would otherwise deadlock on the account row
+    await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId} FOR UPDATE`;
+
     const file = await tx.fileItem.upsert({
       where: {
         connectedAccountId_driveFileId: {
@@ -191,6 +192,14 @@ uploadRouter.post('/:uploadId/complete', async (req, res) => {
         status: 'COMPLETED',
         driveFileId: meta.id,
         driveSessionUri: '',
+      },
+    });
+    // The reservation ends here, so count the file until the live refresh below
+    await tx.connectedAccount.update({
+      where: { id: session.connectedAccountId },
+      data: {
+        storageUsed: { increment: meta.sizeBytes },
+        storageFree: { decrement: meta.sizeBytes },
       },
     });
 

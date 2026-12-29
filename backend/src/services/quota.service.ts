@@ -1,7 +1,7 @@
-import type { ConnectedAccount } from '@prisma/client';
+import type { ConnectedAccount, UploadSession } from '@prisma/client';
 import { prisma } from '../lib/prisma.js';
 import { AppError, bigIntToSafeNumber } from '../lib/errors.js';
-import { QUOTA_STALE_MS } from '../config/env.js';
+import { QUOTA_STALE_MS, UPLOAD_MIN_BYTES_PER_MS, UPLOAD_SESSION_TTL_MS } from '../config/env.js';
 import { fetchDriveQuota } from './google-drive.service.js';
 
 export interface AccountSummary {
@@ -132,16 +132,12 @@ export function pickBestAccountForUpload(
   return eligible[0];
 }
 
-export async function selectAccountForUpload(
+export async function reserveUpload(
   userId: string,
-  sizeBytes: bigint
-): Promise<ConnectedAccount> {
-  const accounts = await prisma.connectedAccount.findMany({
-    where: { userId },
-    orderBy: { createdAt: 'asc' },
-  });
-
-  if (accounts.length === 0) {
+  upload: { folderId: string | null; fileName: string; mimeType: string; sizeBytes: bigint }
+): Promise<{ account: ConnectedAccount; session: UploadSession }> {
+  const connected = await prisma.connectedAccount.findMany({ where: { userId } });
+  if (connected.length === 0) {
     throw new AppError(
       400,
       'Connect at least one Google Drive account before uploading.',
@@ -150,42 +146,74 @@ export async function selectAccountForUpload(
   }
 
   const now = Date.now();
-  const refreshedAccounts: ConnectedAccount[] = [];
-  for (const acc of accounts) {
-    if (
-      acc.syncStatus === 'ACTIVE' &&
-      (!acc.quotaSyncedAt || now - acc.quotaSyncedAt.getTime() > QUOTA_STALE_MS)
-    ) {
-      try {
-        await fetchDriveQuota(acc);
-        const latest = await prisma.connectedAccount.findUnique({ where: { id: acc.id } });
-        if (latest) {
-          refreshedAccounts.push(latest);
-          continue;
-        }
-      } catch {
-        // Keep last known quota if live refresh fails transiently
-      }
+  for (const acc of connected) {
+    const stale = !acc.quotaSyncedAt || now - acc.quotaSyncedAt.getTime() > QUOTA_STALE_MS;
+    // A past sync error may have cleared up; a successful quota refresh makes the account usable again
+    if (acc.syncStatus === 'ERROR' || (acc.syncStatus === 'ACTIVE' && stale)) {
+      // Keep last known quota if live refresh fails transiently
+      await fetchDriveQuota(acc).catch(() => {});
     }
-    refreshedAccounts.push(acc);
   }
 
-  const chosen = pickBestAccountForUpload(refreshedAccounts, sizeBytes);
-  if (!chosen) {
-    const activeCount = refreshedAccounts.filter((a) => a.syncStatus === 'ACTIVE').length;
-    if (activeCount === 0) {
+  return prisma.$transaction(async (tx) => {
+    // One reservation at a time per user, so parallel uploads see each other's space
+    await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId} FOR UPDATE`;
+
+    const accounts = await tx.connectedAccount.findMany({
+      where: { userId },
+      orderBy: { createdAt: 'asc' },
+    });
+    const pending = await tx.uploadSession.groupBy({
+      by: ['connectedAccountId'],
+      where: { userId, status: 'PENDING', expiresAt: { gt: new Date() } },
+      _sum: { expectedSize: true },
+    });
+    const reserved = new Map(pending.map((p) => [p.connectedAccountId, p._sum.expectedSize ?? BigInt(0)]));
+
+    const chosen = pickBestAccountForUpload(
+      accounts.map((a) => ({
+        ...a,
+        storageFree: a.storageFree === null ? null : a.storageFree - (reserved.get(a.id) ?? BigInt(0)),
+      })),
+      upload.sizeBytes
+    );
+    if (!chosen) {
+      if (!accounts.some((a) => a.syncStatus === 'ACTIVE')) {
+        throw new AppError(
+          400,
+          'Your connected Drive accounts need to be reconnected before uploading.',
+          'ALL_ACCOUNTS_INACTIVE'
+        );
+      }
+      if (pickBestAccountForUpload(accounts, upload.sizeBytes)) {
+        throw new AppError(
+          507,
+          'The remaining space is held by uploads that have not finished. Try again when they are done.',
+          'STORAGE_RESERVED'
+        );
+      }
       throw new AppError(
-        400,
-        'Your connected Drive accounts need to be reconnected before uploading.',
-        'ALL_ACCOUNTS_INACTIVE'
+        507,
+        'None of your connected Google Drives have enough free space for this file. Connect another Drive to expand storage.',
+        'INSUFFICIENT_STORAGE'
       );
     }
-    throw new AppError(
-      507,
-      'None of your connected Google Drives have enough free space for this file. Connect another Drive to expand storage.',
-      'INSUFFICIENT_STORAGE'
-    );
-  }
 
-  return chosen;
+    const session = await tx.uploadSession.create({
+      data: {
+        userId,
+        connectedAccountId: chosen.id,
+        folderId: upload.folderId,
+        fileName: upload.fileName,
+        mimeType: upload.mimeType,
+        expectedSize: upload.sizeBytes,
+        driveSessionUri: '',
+        status: 'PENDING',
+        expiresAt: new Date(
+          Date.now() + UPLOAD_SESSION_TTL_MS + Number(upload.sizeBytes) / UPLOAD_MIN_BYTES_PER_MS
+        ),
+      },
+    });
+    return { account: accounts.find((a) => a.id === chosen.id)!, session };
+  });
 }

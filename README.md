@@ -17,10 +17,10 @@ Inspired by [zenhosta/9drive](https://github.com/zenhosta/9drive) — streamline
 - **Simple sign-in:** Email/password registration & login, or **Continue with Google** (automatically connects your first Google Drive).
 - **Combined storage dashboard:** Total storage, used space, free space, and a joined multi-account quota bar with per-Drive breakdown and filtering.
 - **Multiple Google Drives:** Connect additional Gmail/Workspace accounts anytime, refresh quotas, reconnect expired tokens, or disconnect safely (your real Drive files stay untouched).
-- **Direct browser-to-Drive uploads:** Files stream straight from the browser into each account's `DriveSandhi` folder using Google Drive API v3 resumable uploads — never stored on the server. The backend automatically picks the Drive with the most free space.
+- **Direct browser-to-Drive uploads:** Files stream straight from the browser into each account's `DriveSandhi` folder using Google Drive API v3 resumable uploads — never stored on the server. The backend automatically picks the Drive with the most free space, counting space held by unfinished uploads. Up to 3 files upload at once, and interrupted uploads continue where they stopped (until the page is closed).
 - **Bottom-right upload progress panel:** Real-time percentage, speed, cancel, retry, collapse, and clear completed uploads.
 - **Virtual folders & file management:** Create/rename/move/delete virtual folders, search across all Drives, preview (images, videos with Range streaming, audio, PDF, text, Google Docs/Sheets/Slides), download, rename (synced to Drive), move between virtual folders, and trash/delete files.
-- **Manual Sync:** One-click **Sync** button reads the `DriveSandhi` folders (and subfolders) from every connected Drive back into MySQL and refreshes quotas.
+- **Manual Sync:** One-click **Sync** button reads the `DriveSandhi` folders (and subfolders) from every connected Drive back into MySQL and refreshes quotas. Folders you rename, move, or delete in the app stay that way after a sync.
 - **Security built in:**
   - `HttpOnly`, `SameSite=Lax` cookies with short-lived JWT access tokens + rotating SHA-256-hashed refresh tokens in MySQL
   - Node `crypto.scrypt` password hashing with per-user salts
@@ -174,7 +174,7 @@ DriveSandhi/
 | `npm run dev:backend` | Run Express API in watch mode (`:4000`) |
 | `npm run dev:frontend` | Run Vite React app (`:5173`) |
 | `npm run build` | Type-check and build both backend and frontend |
-| `npm run test` | Run backend Vitest test suite |
+| `npm run test` | Run backend Vitest test suite. Set `TEST_DATABASE_URL` to an empty, migrated MySQL database to include the database tests |
 | `npm run db:migrate` | Run Prisma migrations in dev |
 | `npm run db:deploy` | Apply committed Prisma migrations |
 

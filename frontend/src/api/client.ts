@@ -15,17 +15,19 @@ const API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.repl
 export class ApiError extends Error {
   status: number;
   code: string;
+  retryAfterSec: number;
 
-  constructor(status: number, message: string, code = 'API_ERROR') {
+  constructor(status: number, message: string, code = 'API_ERROR', retryAfterSec = 0) {
     super(message);
     this.status = status;
     this.code = code;
+    this.retryAfterSec = retryAfterSec;
   }
 }
 
 let refreshPromise: Promise<boolean> | null = null;
 
-async function attemptSessionRefresh(): Promise<boolean> {
+export async function attemptSessionRefresh(): Promise<boolean> {
   if (!refreshPromise) {
     refreshPromise = refreshInTurn()
       .catch(() => false)
@@ -102,7 +104,7 @@ export async function apiRequest<T>(
     } catch {
       // Non-JSON error body
     }
-    throw new ApiError(response.status, message, code);
+    throw new ApiError(response.status, message, code, Number(response.headers.get('Retry-After')) || 0);
   }
 
   if (response.status === 204) {
@@ -149,11 +151,29 @@ export const api = {
       }),
     disconnectAccount: (id: string) =>
       apiRequest<{ ok: boolean }>(`/api/storage/accounts/${id}`, { method: 'DELETE' }),
-    sync: (accountId?: string) =>
-      apiRequest<{ sync: SyncSummary; summary: StorageSummary }>('/api/storage/sync', {
+    // Sync runs in the background on the server; wait here until it is done
+    sync: async (accountId?: string): Promise<{ sync: SyncSummary; summary: StorageSummary }> => {
+      await apiRequest('/api/storage/sync', {
         method: 'POST',
         body: JSON.stringify(accountId ? { accountId } : {}),
-      }),
+      });
+      let failedChecks = 0;
+      for (;;) {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        let job: { running: boolean; sync: SyncSummary | null; summary?: StorageSummary };
+        try {
+          job = await apiRequest('/api/storage/sync');
+          failedChecks = 0;
+        } catch (err) {
+          // The sync keeps running on the server, so a brief network problem is not a failure
+          failedChecks += 1;
+          if (failedChecks >= 5) throw err;
+          continue;
+        }
+        if (job.sync && job.summary) return { sync: job.sync, summary: job.summary };
+        if (!job.running) throw new ApiError(500, 'Sync was interrupted. Please try again.');
+      }
+    },
   },
   folders: {
     list: () => apiRequest<{ folders: FolderItem[] }>('/api/folders'),
@@ -196,6 +216,7 @@ export const api = {
         body: JSON.stringify({ driveFileId }),
       }),
     cancel: (uploadId: string) =>
-      apiRequest<{ ok: boolean }>(`/api/uploads/${uploadId}/cancel`, { method: 'POST' }),
+      // keepalive lets the request finish when the page is closing
+      apiRequest<{ ok: boolean }>(`/api/uploads/${uploadId}/cancel`, { method: 'POST', keepalive: true }),
   },
 };
